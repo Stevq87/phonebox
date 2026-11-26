@@ -121,6 +121,22 @@ public class ConfigTests
     }
 
     [Fact]
+    public void TotpSecretsAndSlackTokensNeverReachThePhone()
+    {
+        var c = Load("""
+        { "slack": { "token": "xoxp-super-secret-token" },
+          "totp": [ { "id": "gh", "label": "GitHub", "secret": "JBSWY3DPEHPK3PXP" } ] }
+        """);
+        var json = JsonSerializer.Serialize(c.ToPublic());
+        Assert.DoesNotContain("xoxp", json);
+        Assert.DoesNotContain("JBSWY3DPEHPK3PXP", json);
+        Assert.DoesNotContain("totp", json, StringComparison.OrdinalIgnoreCase);
+        var codes = Totp.Snapshot(c.Totp);
+        Assert.DoesNotContain("JBSWY3DPEHPK3PXP", JsonSerializer.Serialize(codes));
+        Assert.All(codes, a => Assert.Equal(6, a.Code.Length));
+    }
+
+    [Fact]
     public void RulesAreCleanedUp()
     {
         var c = Load("""{ "rules": [ { "when": "explode", "then": "goto" }, { "name": "Away", "when": "idle", "value": 99999, "then": "notify", "level": "weird" }, { "name": "Away", "when": "idle", "then": "goto" } ] }""");
@@ -135,6 +151,8 @@ public class LanTests
     [Theory]
     [InlineData("/api/state", true)]
     [InlineData("/api/stream", true)]
+    [InlineData("/api/work", true)]
+    [InlineData("/api/slack/reminders/Rm1/complete", true)]
     [InlineData("/api/run/terminal", true)]
     [InlineData("/api/push/temperature", true)]
     [InlineData("/api/settings", false)]
@@ -305,7 +323,9 @@ public class SecretMaskingTests
                 "lan": { "token": "secret-lan-token-12345", "webhookToken": "secret-webhook-67890" },
                 "homeAssistant": { "token": "hass-token-abcdef" },
                 "obs": { "password": "obs-pass-xyz" },
-                "cursor": { "apiKey": "cur_realkey123456" }
+                "cursor": { "apiKey": "cur_realkey123456" },
+                "slack": { "token": "xoxp-real-token-9876" },
+                "totp": [ { "id": "gh", "label": "GitHub", "secret": "JBSWY3DPEHPK3PXP" } ]
             }
             """;
             Assert.Null(store.Save(saveJson));
@@ -319,6 +339,8 @@ public class SecretMaskingTests
             Assert.Equal("****cdef", masked.HomeAssistant.Token);
             Assert.Equal("****-xyz", masked.Obs.Password);
             Assert.Equal("****3456", masked.Cursor.ApiKey);
+            Assert.Equal("****9876", masked.Slack.Token);
+            Assert.Equal("****3PXP", masked.Totp.Single().Secret);
 
             // Short secrets should be fully masked
             var shortSecret = store.Get();
@@ -342,6 +364,8 @@ public class SecretMaskingTests
                 "homeAssistant": { "url": "http://ha.local", "token": "hass-token-abcdef" },
                 "obs": { "enabled": true, "url": "ws://localhost:4455", "password": "obs-pass-xyz" },
                 "cursor": { "apiKey": "cur_realkey123456" },
+                "slack": { "token": "xoxp-real-token-9876" },
+                "totp": [ { "id": "gh", "label": "GitHub", "secret": "JBSWY3DPEHPK3PXP" } ],
                 "weather": { "city": "Test City", "lat": 50.0, "lon": 10.0 }
             }
             """;
@@ -351,6 +375,8 @@ public class SecretMaskingTests
             var originalHaToken = store.Get().HomeAssistant.Token;
             var originalObsPassword = store.Get().Obs.Password;
             var originalCursorKey = store.Get().Cursor.ApiKey;
+            var originalSlackToken = store.Get().Slack.Token;
+            var originalTotpSecret = store.Get().Totp.Single().Secret;
 
             // Simulate the settings UI round-trip: get masked config, modify non-secret field, save back
             var masked = store.Get().ToSettingsView();
@@ -365,6 +391,8 @@ public class SecretMaskingTests
                 "homeAssistant": { "url": "http://ha.local", "token": "{{masked.HomeAssistant.Token}}" },
                 "obs": { "enabled": true, "url": "ws://localhost:4455", "password": "{{masked.Obs.Password}}" },
                 "cursor": { "apiKey": "{{masked.Cursor.ApiKey}}" },
+                "slack": { "token": "{{masked.Slack.Token}}" },
+                "totp": [ { "id": "gh", "label": "GitHub", "secret": "{{masked.Totp.Single().Secret}}" } ],
                 "weather": { "city": "Modified City", "lat": 50.0, "lon": 10.0 }
             }
             """;
@@ -379,6 +407,8 @@ public class SecretMaskingTests
             Assert.Equal(originalHaToken, store.Get().HomeAssistant.Token);
             Assert.Equal(originalObsPassword, store.Get().Obs.Password);
             Assert.Equal(originalCursorKey, store.Get().Cursor.ApiKey);
+            Assert.Equal(originalSlackToken, store.Get().Slack.Token);
+            Assert.Equal(originalTotpSecret, store.Get().Totp.Single().Secret);
         }
         finally { File.Delete(path); File.Delete(path + ".bak"); }
     }

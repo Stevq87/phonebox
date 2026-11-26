@@ -32,14 +32,15 @@ Widgets for your PC, AI coding sessions, music, weather and anything you push to
 
 PhoneBox has two parts: a small **Android app** that runs full screen on the phone, and an **agent** on the computer
 (Windows, Linux or macOS) that feeds it over the USB cable (or over Wi-Fi / Tailscale after pairing once). You design
-the pages in a visual editor on the PC: **117 widgets**, **31 templates**, as many pages as you like.
+the pages in a visual editor on the PC: **120 widgets**, **32 templates**, as many pages as you like.
 
 - **Your PC at a glance**: CPU, GPU, RAM, disks, network and ping; the heaviest apps, with "end one instance / end all".
 - **AI coding**: Claude and Codex quotas with a burn-rate forecast; Codex remaining allowance and local session token details; tap a session to see its model, timing, tokens, context window and recent tool — the phone
   buzzes when one finishes or needs you, and Claude Code's permission prompts show up with **Allow** / **Deny**.
-  GitHub review requests and your pull requests with CI status.
+  GitHub review requests and your pull requests with CI status. Cursor Cloud Agents, if you add an API key.
 - **Desk companion**: now playing with controls and volume, clocks, weather, sun & moon, air quality, calendar,
   pomodoro (with long breaks or your own sequence), timers, checklists, notes, a breathing exercise.
+  Authenticator codes (TOTP) and Slack mentions / reminders, if you add them in settings.
 - **Stream Deck–style keys** that launch apps, URLs or built-in actions on the PC.
 - **Webhooks and rules**: scripts, CI and Home Assistant push values and notifications; rules switch pages calmly
   when something happens (a call, music, an AI session waiting for you).
@@ -337,8 +338,8 @@ keeps the screen on.
 | **Time** | Clock (with status line and weather) · Analog clock (any time zone) · **Word clock** · World clocks · Calendar · **Next up** · Time progress (day / week / month / year) · Countdown · Pomodoro · Quick timer · Stopwatch |
 | **Weather & sky** | Weather · Forecast (hourly / 7 days) · Sun & moon (daylight left, UV, moon phase) · **Moon** · Air quality (European AQI, PM2.5, PM10, O₃, NO₂) |
 | **Computer** | **Rules** (which hold, pause) · **Battery care** · On air (microphone / camera / OBS) · OBS Studio (live, recording, scenes) · Device batteries (headphones, mice, keyboards) · Docker (containers, start / stop) · Metric tile · Gauge · Chart · Memory & disks · Top processes · Processes · Now playing · Volume · Shortcut grid · Big button · **Command** (PowerShell / bash / zsh output, refreshed every N seconds) |
-| **AI & code** | AI quotas · Quota ring · AI sessions · GitHub |
-| **Personal** | **Agenda** (Google / Outlook / iCloud calendars) · Note · Checklist (resets daily) · Counter · Breathe · Quote · Title · Phone battery · **Computers** (switch between paired computers) |
+| **AI & code** | AI quotas · Quota ring · AI sessions · GitHub · **Cursor** (Cloud Agents) |
+| **Personal** | **Agenda** (Google / Outlook / iCloud calendars) · **Authenticator** (TOTP codes; secrets stay on the PC) · **Slack mentions** · **Slack to-dos** · **App shortcuts** · Note · Checklist (resets daily) · Counter · Breathe · Quote · Title · Phone battery · **Computers** (switch between paired computers) |
 | **Web & data** | **Custom HTML** (your own widget, sandboxed) · **Home Assistant** (entities, tap to switch) · **Pushed value** · **Notifications** (both fed by [webhooks](#webhooks)) · Hacker News · Exchange rates (ECB) · Crypto prices · Image / webcam |
 
 Widgets scale to the size you give them. Weather, air quality, rates, crypto and Hacker News come straight from free
@@ -569,9 +570,16 @@ flowchart LR
   command. Only measured quota fields reach the panel; CLI conversation identifiers and token counters are omitted.
   PhoneBox does not manage Google OAuth credentials; the CLI uses its own authentication. CLI auto-updates are
   disabled for these probes.
+- **Authenticator (TOTP):** codes are computed on this computer (RFC 6238). Secrets never go to the phone or to
+  Google. PhoneBox cannot read Google Authenticator's app database — paste each account's setup secret once.
+- **Slack mentions / to-dos:** optional. With a user token and a Slack widget on an enabled page, the **PC** talks
+  to `api.slack.com`. The token stays on this computer; the phone only sees titles and reminder text, and can
+  complete a reminder by id. Forking this repo does not change that: unused widgets send nothing, used ones still
+  reach Slack's servers from your PC.
 - **No telemetry**: no accounts, no analytics, no crash reports. The [privacy policy](PRIVACY.md) lists every
   connection the agent and the app make (update check, weather, the widgets that use public APIs) and how to turn
-  each one off.
+  each one off. PhoneBox itself has no cloud; optional widgets (Slack, GitHub, Cursor, weather…) still call those
+  providers from this computer or the phone.
 
 ## FAQ & troubleshooting
 

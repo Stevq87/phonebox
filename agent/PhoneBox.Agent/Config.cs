@@ -18,6 +18,9 @@ public sealed class AgentConfig
     public LanConfig Lan { get; set; } = new();
     public UpdateConfig Updates { get; set; } = new();
     public CursorConfig Cursor { get; set; } = new();
+    public SlackConfig Slack { get; set; } = new();
+    /// <summary>Google Authenticator-style TOTP accounts. Secrets never go to the phone.</summary>
+    public List<TotpAccount> Totp { get; set; } = [];
     public ClaudeConfig Claude { get; set; } = new();
     public List<PageConfig> Pages { get; set; } = [];
     public List<Shortcut> Shortcuts { get; set; } = [];
@@ -89,7 +92,13 @@ public sealed class AgentConfig
                 WebhookToken = Mask(Lan.WebhookToken),
             },
             Updates = Updates,
-            Cursor = new CursorConfig { ApiKey = Mask(Cursor.ApiKey) },
+            Cursor = new CursorConfig { ApiKey = Mask(Cursor?.ApiKey) },
+            Slack = new SlackConfig { Token = Mask(Slack?.Token) },
+            Totp = (Totp ?? []).Select(a => new TotpAccount
+            {
+                Id = a.Id, Label = a.Label, Issuer = a.Issuer, Secret = Mask(a.Secret),
+                Digits = a.Digits, Period = a.Period,
+            }).ToList(),
             Claude = Claude,
             Pages = Pages,
             Shortcuts = Shortcuts,
@@ -220,6 +229,23 @@ public sealed class CursorConfig
 {
     /// <summary>Cursor Cloud API key (from cursor.com dashboard › Integrations › API keys). Never logged or sent to the phone.</summary>
     public string? ApiKey { get; set; }
+}
+
+public sealed class SlackConfig
+{
+    /// <summary>Slack user token (xoxp-…) from api.slack.com. Never logged or sent to the phone.</summary>
+    public string? Token { get; set; }
+}
+
+public sealed class TotpAccount
+{
+    public string Id { get; set; } = "";
+    public string Label { get; set; } = "";
+    public string? Issuer { get; set; }
+    /// <summary>Base32 secret or an otpauth:// URI when first saved. Never sent to the phone.</summary>
+    public string? Secret { get; set; }
+    public int Digits { get; set; } = 6;
+    public int Period { get; set; } = 30;
 }
 
 public sealed class ClaudeConfig
@@ -461,7 +487,21 @@ public sealed partial class ConfigStore(string path)
         cfg.Lan.WebhookToken = PreserveSecret(cfg.Lan.WebhookToken, current.Lan.WebhookToken);
         cfg.HomeAssistant.Token = PreserveSecret(cfg.HomeAssistant.Token, current.HomeAssistant.Token);
         cfg.Obs.Password = PreserveSecret(cfg.Obs.Password, current.Obs.Password);
-        cfg.Cursor.ApiKey = PreserveSecret(cfg.Cursor.ApiKey, current.Cursor.ApiKey);
+        cfg.Cursor ??= new();
+        cfg.Slack ??= new();
+        cfg.Cursor.ApiKey = PreserveSecret(cfg.Cursor.ApiKey, current.Cursor?.ApiKey);
+        cfg.Slack.Token = PreserveSecret(cfg.Slack.Token, current.Slack?.Token);
+        cfg.Totp ??= [];
+        var currentTotp = current.Totp ?? [];
+        for (var i = 0; i < cfg.Totp.Count; i++)
+        {
+            var incoming = cfg.Totp[i];
+            TotpAccount? old = null;
+            if (!string.IsNullOrWhiteSpace(incoming.Id))
+                old = currentTotp.FirstOrDefault(x => x.Id == incoming.Id);
+            old ??= i < currentTotp.Count ? currentTotp[i] : null;
+            incoming.Secret = PreserveSecret(incoming.Secret, old?.Secret);
+        }
 
         cfg = Normalize(cfg);
         foreach (var s in cfg.Shortcuts)
@@ -553,6 +593,25 @@ public sealed partial class ConfigStore(string path)
         c.HomeAssistant.Token = string.IsNullOrWhiteSpace(c.HomeAssistant.Token) ? null : c.HomeAssistant.Token.Trim();
         c.Calendars = (c.Calendars ?? []).Where(x => x is not null).Take(20).ToList();
         foreach (var cal in c.Calendars) { cal.Name = cal.Name?.Trim() ?? ""; cal.Url = cal.Url?.Trim() ?? ""; }
+        c.Slack ??= new();
+        c.Slack.Token = string.IsNullOrWhiteSpace(c.Slack.Token) ? null : c.Slack.Token.Trim();
+        c.Totp = (c.Totp ?? []).Where(x => x is not null).Take(40).ToList();
+        var totpIds = new HashSet<string>();
+        foreach (var a in c.Totp)
+        {
+            a.Label = a.Label?.Trim() ?? "";
+            a.Issuer = string.IsNullOrWhiteSpace(a.Issuer) ? null : a.Issuer.Trim();
+            if (!string.IsNullOrWhiteSpace(a.Secret) && a.Secret.StartsWith("otpauth://", StringComparison.OrdinalIgnoreCase))
+                Totp.TryApplyInput(a.Secret, a);
+            a.Secret = string.IsNullOrWhiteSpace(a.Secret) ? null : Totp.NormalizeSecret(a.Secret);
+            a.Digits = a.Digits is 6 or 7 or 8 ? a.Digits : 6;
+            a.Period = a.Period is >= 10 and <= 120 ? a.Period : 30;
+            var id = Slug(string.IsNullOrWhiteSpace(a.Id) ? (a.Issuer ?? "") + " " + a.Label : a.Id);
+            if (id == "") id = "account";
+            var unique = id;
+            for (var i = 2; !totpIds.Add(unique); i++) unique = $"{id}-{i}";
+            a.Id = unique;
+        }
 
         c.Charge ??= new();
         c.Charge.Min = Math.Clamp(c.Charge.Min, 5, 95);

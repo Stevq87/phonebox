@@ -65,6 +65,7 @@ AddMonitor<ProcessMonitor>(builder.Services);
 AddMonitor<SessionMonitor>(builder.Services);
 AddMonitor<CursorMonitor>(builder.Services);
 AddMonitor<GitHubMonitor>(builder.Services);
+AddMonitor<SlackMonitor>(builder.Services);
 AddMonitor<PingMonitor>(builder.Services);
 AddMonitor<AdbReverse>(builder.Services);
 AddMonitor<SessionLockMonitor>(builder.Services);
@@ -438,6 +439,7 @@ object State(IServiceProvider sp, long? ev)
         privacy = sp.GetRequiredService<PrivacyMonitor>().Snapshot(),
         obs = sp.GetRequiredService<ObsMonitor>().Snapshot() is { Connected: true } o ? new { o.Streaming, o.Recording, o.RecordPaused } : null,
         toggles = Shortcuts.States(sp.GetRequiredService<ConfigStore>().Get(), push, sp.GetRequiredService<AudioControl>()),
+        totp = Totp.Snapshot(sp.GetRequiredService<ConfigStore>().Get().Totp),
     };
 }
 
@@ -500,7 +502,7 @@ app.MapGet("/api/state", (long? ev, HttpContext ctx) => Results.Json(State(ctx.R
 
 // Live stream (server-sent events) for the phone: "state" every second, "event" as soon as one happens, "work" when it
 // changes. The Android shell keeps one connection open instead of polling; the panel falls back to polling without it.
-app.MapGet("/api/stream", async (HttpContext ctx, PushStore push, SessionMonitor sessions, GitHubMonitor gh, ILogger<Program> log) =>
+app.MapGet("/api/stream", async (HttpContext ctx, PushStore push, SessionMonitor sessions, GitHubMonitor gh, CursorMonitor cursor, SlackMonitor slack, ILogger<Program> log) =>
 {
     var ct = ctx.RequestAborted;
     var isPhone = ctx.Request.Headers.ContainsKey("X-PhoneBox-App");
@@ -533,7 +535,7 @@ app.MapGet("/api/stream", async (HttpContext ctx, PushStore push, SessionMonitor
                 await Send("state", State(ctx.RequestServices, null));
                 if (tick++ % 2 == 0)
                 {
-                    var work = new { sessions = sessions.Snapshot(), github = gh.Snapshot() };
+                    var work = WorkPayload(sessions, gh, cursor, slack);
                     var json = JsonSerializer.Serialize(work, opts);
                     if (json != lastWork) { lastWork = json; await Send("work", work); }
                 }
@@ -627,19 +629,11 @@ app.MapPost("/api/volume", (int? level, string? op, AudioControl audio) =>
 
 app.MapGet("/api/quotas", (QuotaMonitor q) => Results.Json(new { providers = q.Snapshot(), overview = q.Overview() }));
 
-app.MapGet("/api/work", (SessionMonitor s, GitHubMonitor gh, CursorMonitor cursor) => Results.Json(new
-{
-    sessions = s.Snapshot(),
-    github = gh.Snapshot(),
-    cursor = new
-    {
-        agents = cursor.Agents(),
-        ideRunning = cursor.IdeRunning(),
-        error = cursor.Error(),
-        lastUpdate = cursor.LastUpdate(),
-        runningCount = cursor.RunningCount(),
-    },
-}));
+app.MapGet("/api/work", (SessionMonitor s, GitHubMonitor gh, CursorMonitor cursor, SlackMonitor slack) =>
+    Results.Json(WorkPayload(s, gh, cursor, slack)));
+
+app.MapPost("/api/slack/reminders/{id}/complete", async (string id, SlackMonitor slack, CancellationToken ct) =>
+    await slack.CompleteReminderAsync(id, ct) is { } error ? Results.BadRequest(new { error }) : Results.Ok(new { ok = true }));
 
 app.MapGet("/api/proxy", (string? url, CancellationToken ct) => WidgetFeedProxy.FetchAsync(url, ct));
 
@@ -679,6 +673,21 @@ single.ReleaseMutex();
 single.Dispose();
 if (AppRestart.Requested && Environment.ProcessPath is { } exe)
     System.Diagnostics.Process.Start(AppRestart.StartInfo(exe, args));
+
+static object WorkPayload(SessionMonitor s, GitHubMonitor gh, CursorMonitor cursor, SlackMonitor slack) => new
+{
+    sessions = s.Snapshot(),
+    github = gh.Snapshot(),
+    cursor = new
+    {
+        agents = cursor.Agents(),
+        ideRunning = cursor.IdeRunning(),
+        error = cursor.Error(),
+        lastUpdate = cursor.LastUpdate(),
+        runningCount = cursor.RunningCount(),
+    },
+    slack = slack.Snapshot(),
+};
 
 static void AddMonitor<T>(IServiceCollection s) where T : class, IHostedService
 {

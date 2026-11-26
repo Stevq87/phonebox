@@ -1201,3 +1201,42 @@ W['app-launcher'] = {
     };
   },
 };
+
+W.authenticator = {
+  needs: ['state'],
+  create(box, { o }) {
+    const title = o.title ? h('div', 'w-title', o.title) : h('div', 'w-title', 'Authenticator');
+    const list = h('div', 'otp-list');
+    box.append(title, list);
+    let last = '';
+    const copy = async (code) => {
+      haptic();
+      try { await navigator.clipboard.writeText(code); toast('Copied ' + code, 'ok'); }
+      catch (_) { toast(code); }
+    };
+    return {
+      update() {
+        const accounts = D.state?.totp || [];
+        const key = JSON.stringify(accounts);
+        if (key === last) return;
+        last = key;
+        if (!accounts.length) {
+          list.replaceChildren(h('div', 'empty', 'No accounts yet.\nAdd secrets in Settings › General › Authenticator'));
+          return;
+        }
+        list.replaceChildren(...accounts.map((a) => {
+          const pct = a.period > 0 ? Math.max(0, Math.min(1, a.remaining / a.period)) : 0;
+          const fill = document.createElement('i');
+          fill.style.width = (pct * 100).toFixed(0) + '%';
+          const row = h('button', 'otp-row' + (a.remaining <= 5 ? ' otp-hurry' : ''),
+            h('div', 'otp-meta', h('span', 'otp-label', a.label), a.issuer ? h('span', 'otp-iss', a.issuer) : null),
+            h('span', 'otp-code', a.code),
+            h('span', 'otp-bar', fill));
+          row.type = 'button';
+          row.addEventListener('click', () => copy(a.code));
+          return row;
+        }));
+      },
+    };
+  },
+};

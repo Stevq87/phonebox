@@ -10,6 +10,13 @@
   status dots, elapsed time, repo/branch info; tap for details. Detects if Cursor IDE is running on the PC. Empty and
   not-configured states guide setup. New "Cursor" page template combines this with sessions and GitHub.
   Configure API key in Settings › General › Cursor (from cursor.com dashboard › Integrations › API keys).
+- **Authenticator** widget: TOTP codes (same algorithm as Google Authenticator) on the panel. Paste a Base32 secret
+  or an `otpauth://totp/…` URI in Settings › General › Authenticator. Secrets stay on the PC; the phone only sees
+  the current digits. Codes are computed locally — nothing is sent to Google.
+- **Slack mentions** and **Slack to-dos** widgets, plus an **Inbox** template: unread mentions/DMs and incomplete
+  Slack reminders. User token (`xoxp-…`, scopes `search:read`, `reminders:read`, optional `reminders:write`) in
+  Settings › General › Slack. The PC talks to `api.slack.com` only while a Slack widget is on an enabled page.
+  The phone can mark a reminder done by id. Token never leaves the PC.
 
 Fixes from an evidence-led audit. Each one was reproduced on the unchanged code before the fix (#88, #89, #90, #91).
 

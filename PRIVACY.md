@@ -4,7 +4,7 @@ PhoneBox has no accounts, no servers of its own, no telemetry, no analytics and 
 receives any data from you. This page lists every place the agent (on your computer) and the Android app (on your
 phone) connect to, so you can see exactly what leaves your machine and turn it off.
 
-Last updated: 2026-11-15 (PhoneBox 0.9.6).
+Last updated: 2026-11-26 (this fork: Authenticator + Slack widgets).
 
 ## What stays on your devices
 
@@ -18,8 +18,14 @@ Last updated: 2026-11-15 (PhoneBox 0.9.6).
 - **Phone app**: caches (weather, rates, widget state) in its own app storage. The app asks for two permissions only:
   `INTERNET` and `VIBRATE`.
 - **Computer data shown on the panel** (CPU, GPU, memory, disks, processes, media, volume, AI coding sessions and
-  quotas, Docker / Podman, OBS) is read locally and goes only to your phone: over the USB cable (`adb reverse` to
+  quotas, Docker / Podman, OBS, Authenticator codes) is read locally and goes only to your phone: over the USB cable (`adb reverse` to
   `127.0.0.1`) or, after pairing, over Wi-Fi / Tailscale with a pinned certificate and a key.
+- **Authenticator secrets** (TOTP / Google Authenticator) live only in `config.json` on this computer. The phone
+  receives the current 6-digit codes, never the Base32 secret. Codes are computed here (RFC 6238); Google is not
+  contacted. PhoneBox cannot read the Google Authenticator app's database.
+- **A personal GitHub fork does not air-gap PhoneBox.** The panel still talks only to your PC. Optional widgets
+  that you turn on (Slack, GitHub, Cursor Cloud Agents, weather, …) still make those outbound calls from the PC
+  or the phone. Unused widgets send nothing.
 - **Local services**: LibreHardwareMonitor's web server (`127.0.0.1:8085`), a running Antigravity language server
   (loopback), the Docker / Podman socket and OBS WebSocket are local connections.
 
@@ -47,6 +53,9 @@ identifies your GitHub account to GitHub.
 |---|---|---|
 | Claude quota | `api.anthropic.com/api/oauth/usage` | The OAuth token Claude Code stores in `~/.claude/.credentials.json`, read-only; PhoneBox never refreshes it |
 | GitHub widget | `api.github.com`, through your own GitHub CLI (`gh`) | Whatever `gh` sends with its own sign-in |
+| Cursor Cloud Agents widget | `api.cursor.com` | Your Cursor API key (Settings › General › Cursor), only while the widget is on an enabled page |
+| Slack mentions / to-dos | `api.slack.com` (`auth.test`, `search.messages`, `reminders.list`; `reminders.complete` when you tick a to-do) | Your Slack user token (`xoxp-…`). Sent only from this computer, only while a Slack widget is on an enabled page. The phone sees mention titles and reminder text, never the token |
+| Authenticator widget | nowhere (local HMAC-SHA1 TOTP) | Nothing leaves this computer. The phone sees codes only |
 | Hacker News widget (phone) | `hacker-news.firebaseio.com` | Nothing but the request |
 | Exchange rates widget (phone) | `api.frankfurter.dev` | The currencies you chose |
 | Crypto widget (phone) | `api.coingecko.com` | The coins and currency you chose |

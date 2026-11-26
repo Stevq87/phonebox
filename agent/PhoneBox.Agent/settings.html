@@ -161,7 +161,8 @@ table.items td.val { font-family: Consolas, monospace; font-size: 12px; max-widt
 .phone-pages { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 8px; }
 .cal-row { display: grid; grid-template-columns: 160px minmax(0, 1fr) 44px auto; gap: 8px; align-items: center; margin-bottom: 8px; }
 .cal-row input[type=color] { width: 44px; height: 34px; padding: 2px; }
-@media (max-width: 700px) { .cal-row { grid-template-columns: 1fr 44px auto; } .cal-row .cal-url { grid-column: 1 / -1; grid-row: 2; } }
+.totp-row { display: grid; grid-template-columns: 160px minmax(0, 1fr) auto; gap: 8px; align-items: center; margin-bottom: 8px; }
+@media (max-width: 700px) { .cal-row { grid-template-columns: 1fr 44px auto; } .cal-row .cal-url { grid-column: 1 / -1; grid-row: 2; } .totp-row { grid-template-columns: 1fr auto; } }
 
 /* shortcuts */
 .deck { display: grid; grid-template-columns: repeat(var(--cols, 4), minmax(0, 1fr)); gap: 10px; margin-bottom: 14px; }
@@ -450,6 +451,30 @@ dd { margin: 0; word-break: break-all; }
           <input type="password" data-bind="cursor.apiKey" autocomplete="off" placeholder="cur_...">
           <span class="hint">From <a href="https://cursor.com/dashboard" target="_blank" rel="noopener">cursor.com/dashboard</a> › Integrations › API keys</span>
         </div>
+      </div>
+
+      <div class="card">
+        <h3>Slack</h3>
+        <p class="hint" style="margin:0 0 12px">For the <b>Slack mentions</b> and <b>Slack to-dos</b> widgets. Create a Slack app at
+          <a href="https://api.slack.com/apps" target="_blank" rel="noopener">api.slack.com/apps</a>, add user token scopes
+          <code>search:read</code>, <code>reminders:read</code> and (to tick to-dos) <code>reminders:write</code>, install it
+          in your workspace, and paste the User OAuth Token (<code>xoxp-…</code>). The token stays on this computer; the phone
+          only sees mention titles and reminder text. The PC then talks to <code>api.slack.com</code> — that is Slack's cloud,
+          not PhoneBox.</p>
+        <div class="field" style="max-width:480px">
+          <label>Slack user token</label>
+          <input type="password" data-bind="slack.token" autocomplete="off" placeholder="xoxp-...">
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>Authenticator (2FA)</h3>
+        <p class="hint" style="margin:0 0 12px">TOTP codes for the <b>Authenticator</b> widget (same algorithm as Google Authenticator).
+          Paste the Base32 secret from the account's setup screen, or an <code>otpauth://totp/…</code> URI. Secrets stay on this
+          computer and are never sent to the phone or to Google. PhoneBox cannot read Google Authenticator's app database —
+          add each account here once.</p>
+        <div id="totpList"></div>
+        <button class="btn sm" id="totpAdd">＋ Add account</button>
       </div>
 
       <div class="card">
@@ -1626,6 +1651,20 @@ $('calAdd').onclick = () => {
   renderCalendars(); changed();
 };
 
+function renderTotp() {
+  cfg.totp ??= [];
+  $('totpList').replaceChildren(...cfg.totp.map((a, i) => h('div', { class: 'totp-row' },
+    h('input', { type: 'text', value: a.label || '', placeholder: 'Label, e.g. GitHub', oninput: (e) => { a.label = e.target.value; changed(); } }),
+    h('input', { type: 'password', value: a.secret || '', placeholder: 'Base32 secret or otpauth://…', autocomplete: 'off', spellcheck: 'false',
+      oninput: (e) => { a.secret = e.target.value.trim(); changed(); } }),
+    h('button', { class: 'btn sm danger', onclick: () => { cfg.totp.splice(i, 1); renderTotp(); changed(); } }, 'Remove'))));
+}
+$('totpAdd').onclick = () => {
+  cfg.totp ??= [];
+  cfg.totp.push({ id: 'account-' + Date.now(), label: '', secret: '', digits: 6, period: 30 });
+  renderTotp(); changed();
+};
+
 // ---------------------------------------------------------------- rules
 const TRIGGERS = {
   'session-waiting': { label: 'an AI session needs me', match: 'any project (or: api|docs, codex)' },
@@ -2438,12 +2477,12 @@ async function load() {
   const res = await fetch('/api/settings');
   cfgVersion = res.headers.get('X-Config-Version');
   cfg = await res.json();
-  cfg.pages ??= []; cfg.shortcuts ??= []; cfg.rules ??= []; cfg.display ??= {}; cfg.night ??= {}; cfg.weather ??= {}; cfg.lan ??= { enabled: false, port: 8766 }; cfg.updates ??= { auto: true, repo: 'ersinkoc/phonebox' }; cfg.claude ??= { phoneApprovals: true, timeoutSec: 90, onlyWhenAway: false }; cfg.cursor ??= {};
+  cfg.pages ??= []; cfg.shortcuts ??= []; cfg.rules ??= []; cfg.display ??= {}; cfg.night ??= {}; cfg.weather ??= {}; cfg.lan ??= { enabled: false, port: 8766 }; cfg.updates ??= { auto: true, repo: 'ersinkoc/phonebox' }; cfg.claude ??= { phoneApprovals: true, timeoutSec: 90, onlyWhenAway: false }; cfg.cursor ??= {}; cfg.slack ??= {}; cfg.totp ??= [];
   cfg.codexBar ??= { providers: ['claude', 'codex', 'antigravity'], rotate: true, pageSize: 2, rotateInterval: 8 };
   for (const [k, v] of Object.entries({ hour12: false, idleReturnSec: 90, switchCountdownSec: 3, touchGraceSec: 20, minDwellSec: 15, holdMaxMin: 30, keepAwake: true })) cfg.display[k] ??= v;
   cfg.charge ??= { enabled: false, min: 50, max: 80, method: 'ha' };
   saved = JSON.stringify(cfg);
-  renderPages(); renderDeck(); renderRules(); renderCalendars(); renderCharge(); bindForm(); changed(); loadInfo(); loadPhones();
+  renderPages(); renderDeck(); renderRules(); renderCalendars(); renderTotp(); renderCharge(); bindForm(); changed(); loadInfo(); loadPhones();
 }
 
 async function save() {
@@ -2458,7 +2497,7 @@ async function save() {
 }
 
 $('save').onclick = save;
-$('revert').onclick = () => { cfg = JSON.parse(saved); renderPages(); renderDeck(); renderRules(); renderCalendars(); renderPhones(); renderCharge(); bindForm(); changed(); };
+$('revert').onclick = () => { cfg = JSON.parse(saved); renderPages(); renderDeck(); renderRules(); renderCalendars(); renderTotp(); renderPhones(); renderCharge(); bindForm(); changed(); };
 // Over USB this also wakes the phone and brings the panel to the front (adb); over Wi-Fi the phone switches to the
 // page selected in the editor through the live stream.
 $('openPhone').onclick = async () => {
@@ -2537,7 +2576,7 @@ $('whClear').onclick = async () => { if (!confirm('Delete all pushed values?')) 
 setInterval(loadPushed, 4000);
 $('citySearch').onkeydown = (e) => { if (e.key === 'Enter') searchCity(); };
 $('applyJson').onclick = () => {
-  try { cfg = JSON.parse($('json').value); $('jsonErr').textContent = ''; renderPages(); renderDeck(); renderRules(); renderCalendars(); renderPhones(); renderCharge(); bindForm(); changed(); toast('JSON loaded into the form — remember to save'); }
+  try { cfg = JSON.parse($('json').value); $('jsonErr').textContent = ''; renderPages(); renderDeck(); renderRules(); renderCalendars(); renderTotp(); renderPhones(); renderCharge(); bindForm(); changed(); toast('JSON loaded into the form — remember to save'); }
   catch (e) { $('jsonErr').textContent = e.message; }
 };
 document.addEventListener('keydown', (e) => { if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); if (!$('save').disabled) save(); } });
