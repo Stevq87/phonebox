@@ -48,7 +48,16 @@ public sealed class AdbReverseTests : IDisposable
         return sh;
     }
 
-    private string[] Calls() => File.Exists(CallLog) ? File.ReadAllLines(CallLog).Select(l => l.Trim()).ToArray() : [];
+    private string[] Calls()
+    {
+        if (!File.Exists(CallLog)) return [];
+        // Windows: the fake adb.cmd keeps the log open for append, so share the read.
+        using var fs = new FileStream(CallLog, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var sr = new StreamReader(fs);
+        var lines = new List<string>();
+        while (sr.ReadLine() is { } line) lines.Add(line.Trim());
+        return [.. lines];
+    }
 
     /// <summary>Runs the loop until <paramref name="done"/> holds or three rounds ("adb devices" calls) went by.</summary>
     private async Task<string[]> RunUntil(string fake, object settings, AgentEndpoint? endpoint, Func<string[], bool> done)

@@ -1,4 +1,4 @@
-import { $, API, D, PANEL_HEADERS, LOCALE, Q_STYLE, api, bridge, cfg, color, cssVar, rulesPaused, toggleRulesPause, fillIcon, fmtDur, fmtHM, fmtMem, gotoPageRef, gpuMem, gpusOf, h, haptic, openSheet, paceInfo, pad, pairedPcs, quotaProviders, r1, shortGpu, store, switchPc, tick, toast, transport } from '../main.js';
+import { $, API, D, PANEL_HEADERS, LOCALE, Q_STYLE, ago, api, bridge, cfg, color, cssVar, rulesPaused, toggleRulesPause, fillIcon, fmtDur, fmtHM, fmtMem, gotoPageRef, gpuMem, gpusOf, h, haptic, openSheet, paceInfo, pad, pairedPcs, quotaProviders, r1, shortGpu, store, switchPc, tick, toast, transport } from '../main.js';
 import { W } from '../registry.js';
 import { canKillAnywhere, dialEl, every } from './helpers.js';
 
@@ -620,6 +620,138 @@ W.nextup = {
   },
 };
 
+// Cursor Cloud Agents: running agents, IDE status, tap for details
+W.cursor = {
+  needs: ['work'],
+  create(box, { o }) {
+    const title = o.title ? h('div', 'w-title', o.title) : h('div', 'w-title', 'Cursor');
+    const list = h('div', 'cu-list');
+    const ideStatus = h('div', 'cu-ide');
+    box.append(title, ideStatus, list);
+    
+    let lastKey = '';
+    
+    return {
+      update() {
+        const cursor = D.work?.cursor;
+        const agents = cursor?.agents || [];
+        const ideRunning = cursor?.ideRunning;
+        const error = cursor?.error;
+        const runningCount = cursor?.runningCount || 0;
+        
+        const key = JSON.stringify([agents.map(a => (a.id ?? a.Id) + (a.status ?? a.Status)), ideRunning, error, runningCount]);
+        if (key === lastKey) return;
+        lastKey = key;
+        
+        // IDE status
+        if (ideRunning) {
+          ideStatus.textContent = '💻 Cursor IDE running';
+          ideStatus.className = 'cu-ide cu-ide-on';
+        } else {
+          ideStatus.textContent = '';
+          ideStatus.className = 'cu-ide';
+        }
+        
+        // Error state
+        if (error) {
+          if (error === 'Invalid API key') {
+            list.replaceChildren(h('div', 'empty', 
+              'Invalid Cursor API key\nAdd it in Settings › General › Cursor › API key'));
+          } else if (error === 'Rate limited') {
+            list.replaceChildren(h('div', 'empty', 'Cursor API rate limited\nRetrying with backoff…'));
+          } else {
+            list.replaceChildren(h('div', 'empty', `Cursor API: ${error}`));
+          }
+          return;
+        }
+        
+        // Not configured
+        if (!agents.length && !error) {
+          list.replaceChildren(h('div', 'empty', 
+            'No Cursor Cloud Agents\nAdd API key in Settings › General › Cursor'));
+          return;
+        }
+        
+        // Sort: running first, then by update time
+        const sorted = [...agents].sort((a, b) => {
+          const as = (a.status ?? a.Status) || '', bs = (b.status ?? b.Status) || '';
+          if (as === 'running' && bs !== 'running') return -1;
+          if (as !== 'running' && bs === 'running') return 1;
+          return (b.updatedAt ?? b.UpdatedAt ?? 0) - (a.updatedAt ?? a.UpdatedAt ?? 0);
+        });
+        
+        const rows = sorted.slice(0, 20).map(agent => {
+          const status = agent.status ?? agent.Status;
+          const title = agent.title ?? agent.Title;
+          const updatedAt = agent.updatedAt ?? agent.UpdatedAt;
+          const createdAt = agent.createdAt ?? agent.CreatedAt;
+          const repo = agent.repo ?? agent.Repo;
+          const branch = agent.branch ?? agent.Branch;
+          const prUrl = agent.prUrl ?? agent.PrUrl;
+          const row = h('div', 'cu-row');
+          const statusDot = h('i', 'cu-dot cu-dot-' + status);
+          const nameEl = h('span', 'cu-name', title || 'Untitled');
+          const timeEl = h('span', 'cu-time', ago(updatedAt));
+          const metaEl = h('div', 'cu-meta');
+          
+          const meta = [];
+          if (repo) meta.push(repo);
+          if (branch) meta.push(branch);
+          if (meta.length) metaEl.textContent = meta.join(' · ');
+          
+          row.append(statusDot, nameEl, timeEl);
+          if (meta.length) row.appendChild(metaEl);
+          
+          // Tap to show details
+          row.addEventListener('click', () => {
+            haptic();
+            const details = [
+              title || 'Untitled',
+              '',
+              `Status: ${status}`,
+              repo ? `Repo: ${repo}` : null,
+              branch ? `Branch: ${branch}` : null,
+              prUrl ? `PR: ${prUrl}` : null,
+              '',
+              `Created: ${new Date(createdAt).toLocaleString()}`,
+              `Updated: ${new Date(updatedAt).toLocaleString()}`,
+            ].filter(Boolean).join('\n');
+            
+            const sheet = h('div', 'sheet cu-sheet');
+            const content = h('div', 'cu-details', h('pre', null, details));
+            const close = h('button', 'mini-btn cu-close', 'Close');
+            
+            close.addEventListener('click', () => {
+              haptic();
+              sheet.remove();
+            });
+            
+            if (prUrl) {
+              const openPr = h('button', 'mini-btn cu-open-pr', '🔗 Open PR');
+              openPr.addEventListener('click', () => {
+                haptic();
+                // Can't actually open URLs from the panel, but show toast
+                toast('PR URL: ' + prUrl);
+              });
+              content.appendChild(openPr);
+            }
+            
+            content.appendChild(close);
+            sheet.appendChild(content);
+            document.body.appendChild(sheet);
+            
+            setTimeout(() => sheet.classList.add('on'), 10);
+          });
+          
+          return row;
+        });
+        
+        list.replaceChildren(...rows);
+      },
+    };
+  },
+};
+
 // One GPU in detail: load, memory, temperatures, power, clocks and fan. NVIDIA comes from nvidia-smi; AMD and Intel
 // from Windows' own GPU counters (temperature, VRAM, load), richer with LibreHardwareMonitor (hot spot, watts, fan, clocks).
 const GPU_VENDOR = { nvidia: 'NVIDIA', amd: 'AMD', intel: 'Intel', apple: 'Apple', qualcomm: 'Qualcomm' };
@@ -681,6 +813,111 @@ W.gpu = {
           g.driver ? `Driver ${g.driver}` : null,
           g.source ? g.source.split('+').map((x) => GPU_SOURCE[x] || x).join(' + ') : null,
         ].filter(Boolean).map((t) => h('span', 'chip', t)));
+      },
+    };
+  },
+};
+
+W['slack-mentions'] = {
+  needs: ['work'],
+  create(box, { o }) {
+    const title = o.title ? h('div', 'w-title', o.title) : h('div', 'w-title', 'Slack mentions');
+    const sum = h('span', 'w-sum');
+    title.append(sum);
+    const list = h('div', 'sl-list');
+    box.append(title, list);
+    let last = '';
+    return {
+      update() {
+        const s = D.work?.slack;
+        const key = JSON.stringify(s);
+        if (key === last) return;
+        last = key;
+        if (!s || !s.configured) {
+          list.replaceChildren(h('div', 'empty', 'No Slack token.\nAdd it in Settings › General › Slack'));
+          sum.textContent = '';
+          return;
+        }
+        if (s.error && !(s.mentions || []).length) {
+          list.replaceChildren(h('div', 'empty', s.error));
+          sum.textContent = s.team ? s.team : '';
+          return;
+        }
+        const mentions = s.mentions || [];
+        sum.textContent = (s.team ? s.team + ' · ' : '') + (s.unreadCount || mentions.length);
+        if (!mentions.length) {
+          list.replaceChildren(h('div', 'empty', 'No unread mentions'));
+          return;
+        }
+        list.replaceChildren(...mentions.map((m) => {
+          const row = h('div', 'sl-row',
+            h('div', 'sl-ch', m.channel ? '#' + m.channel : (m.user || 'Slack')),
+            h('div', 'sl-tx', m.text || ''),
+            h('div', 'sl-when', m.ts ? ago(m.ts) : ''));
+          row.addEventListener('click', () => {
+            haptic();
+            toast(m.permalink || ((m.channel ? '#' + m.channel : '') + ' · ' + (m.text || '')).trim());
+          });
+          return row;
+        }));
+      },
+    };
+  },
+};
+
+W['slack-todos'] = {
+  needs: ['work'],
+  create(box, { o }) {
+    const title = o.title ? h('div', 'w-title', o.title) : h('div', 'w-title', 'Slack to-dos');
+    const list = h('div', 'sl-list');
+    box.append(title, list);
+    let last = '', busy = null;
+    const complete = async (id) => {
+      haptic();
+      busy = id;
+      try {
+        const r = await fetch(`${API}/slack/reminders/${encodeURIComponent(id)}/complete`, { method: 'POST', cache: 'no-store', headers: PANEL_HEADERS });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok) toast(j.error || 'Could not complete', 'err');
+        else {
+          const snap = D.work?.slack;
+          if (snap) snap.todos = (snap.todos || []).filter((t) => t.id !== id);
+          toast('Done', 'ok');
+        }
+      } catch (_) { toast('The PC did not answer', 'err'); }
+      busy = null;
+      last = '';
+    };
+    return {
+      update() {
+        const s = D.work?.slack;
+        const key = JSON.stringify([s, busy]);
+        if (key === last) return;
+        last = key;
+        if (!s || !s.configured) {
+          list.replaceChildren(h('div', 'empty', 'No Slack token.\nAdd it in Settings › General › Slack'));
+          return;
+        }
+        if (s.error && !(s.todos || []).length) {
+          list.replaceChildren(h('div', 'empty', s.error));
+          return;
+        }
+        const todos = s.todos || [];
+        if (!todos.length) {
+          list.replaceChildren(h('div', 'empty', 'No reminders'));
+          return;
+        }
+        list.replaceChildren(...todos.map((t) => {
+          const due = t.dueAt ? new Date(t.dueAt) : null;
+          const overdue = due && due.getTime() < Date.now();
+          const row = h('button', 'sl-todo' + (overdue ? ' sl-overdue' : ''),
+            h('span', 'sl-check', busy === t.id ? '…' : '☐'),
+            h('span', 'sl-todo-tx', t.text || ''),
+            due ? h('span', 'sl-when', overdue ? 'overdue' : due.toLocaleString()) : null);
+          row.type = 'button';
+          row.addEventListener('click', () => complete(t.id));
+          return row;
+        }));
       },
     };
   },

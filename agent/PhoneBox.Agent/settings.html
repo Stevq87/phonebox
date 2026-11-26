@@ -443,6 +443,33 @@ dd { margin: 0; word-break: break-all; }
       </div>
 
       <div class="card">
+        <h3>Cursor Cloud Agents</h3>
+        <p class="hint" style="margin:0 0 12px">API key for the Cursor Cloud Agents widget. The key stays on this computer and is never sent to the phone.</p>
+        <div class="field" style="max-width:400px">
+          <label>Cursor API key</label>
+          <input type="password" data-bind="cursor.apiKey" autocomplete="off" placeholder="cur_...">
+          <span class="hint">From <a href="https://cursor.com/dashboard" target="_blank" rel="noopener">cursor.com/dashboard</a> › Integrations › API keys.
+            Stored in the OS keyring (Windows DPAPI, Linux Secret Service, macOS Keychain) — never in <code>config.json</code>.
+            If no keyring is available, PhoneBox refuses to save the key rather than write it in plaintext.</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>Slack</h3>
+        <p class="hint" style="margin:0 0 12px">For the <b>Slack mentions</b> and <b>Slack to-dos</b> widgets. Create a Slack app at
+          <a href="https://api.slack.com/apps" target="_blank" rel="noopener">api.slack.com/apps</a>, add user token scopes
+          <code>search:read</code>, <code>reminders:read</code> and (to tick to-dos) <code>reminders:write</code>, install it
+          in your workspace, and paste the User OAuth Token (<code>xoxp-…</code>). The token is stored in the OS keyring
+          (Windows DPAPI, Linux Secret Service, macOS Keychain), never in <code>config.json</code>. If no keyring is
+          available, PhoneBox refuses to save it rather than write it in plaintext. The phone only sees mention titles and
+          reminder text. The PC then talks to <code>api.slack.com</code> — that is Slack's cloud, not PhoneBox.</p>
+        <div class="field" style="max-width:480px">
+          <label>Slack user token</label>
+          <input type="password" data-bind="slack.token" autocomplete="off" placeholder="xoxp-...">
+        </div>
+      </div>
+
+      <div class="card">
         <h3>Night mode</h3>
         <div class="row" style="margin-bottom:12px"><label class="switch"><input type="checkbox" data-bind="night.enabled"><span></span></label> Dim the screen at night and show only the clock</div>
         <div class="grid2">
@@ -2428,7 +2455,7 @@ async function load() {
   const res = await fetch('/api/settings');
   cfgVersion = res.headers.get('X-Config-Version');
   cfg = await res.json();
-  cfg.pages ??= []; cfg.shortcuts ??= []; cfg.rules ??= []; cfg.display ??= {}; cfg.night ??= {}; cfg.weather ??= {}; cfg.lan ??= { enabled: false, port: 8766 }; cfg.updates ??= { auto: true, repo: 'ersinkoc/phonebox' }; cfg.claude ??= { phoneApprovals: true, timeoutSec: 90, onlyWhenAway: false };
+  cfg.pages ??= []; cfg.shortcuts ??= []; cfg.rules ??= []; cfg.display ??= {}; cfg.night ??= {}; cfg.weather ??= {}; cfg.lan ??= { enabled: false, port: 8766 }; cfg.updates ??= { auto: true, repo: 'ersinkoc/phonebox' }; cfg.claude ??= { phoneApprovals: true, timeoutSec: 90, onlyWhenAway: false }; cfg.cursor ??= {}; cfg.slack ??= {};
   cfg.codexBar ??= { providers: ['claude', 'codex', 'antigravity'], rotate: true, pageSize: 2, rotateInterval: 8 };
   for (const [k, v] of Object.entries({ hour12: false, idleReturnSec: 90, switchCountdownSec: 3, touchGraceSec: 20, minDwellSec: 15, holdMaxMin: 30, keepAwake: true })) cfg.display[k] ??= v;
   cfg.charge ??= { enabled: false, min: 50, max: 80, method: 'ha' };
