@@ -3,6 +3,8 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
 
     <!-- Package visibility for app launcher widget (Android 11+) -->
     <queries>
@@ -45,6 +47,12 @@
                 <data android:scheme="phonebox" android:host="pair" />
             </intent-filter>
         </activity>
+
+        <activity
+            android:name=".TotpScanActivity"
+            android:exported="false"
+            android:screenOrientation="sensor"
+            android:theme="@style/Theme.DeskPanel" />
 
         <!-- Settings › Display › "Use as the phone's home screen": enabled by the app itself (off by default). As the home
              app the panel starts after a reboot and the Home button returns to it; no root needed. -->

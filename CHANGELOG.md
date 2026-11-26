@@ -10,13 +10,19 @@
   status dots, elapsed time, repo/branch info; tap for details. Detects if Cursor IDE is running on the PC. Empty and
   not-configured states guide setup. New "Cursor" page template combines this with sessions and GitHub.
   Configure API key in Settings › General › Cursor (from cursor.com dashboard › Integrations › API keys).
-- **Authenticator** widget: TOTP codes (same algorithm as Google Authenticator) on the panel. Paste a Base32 secret
-  or an `otpauth://totp/…` URI in Settings › General › Authenticator. Secrets stay on the PC; the phone only sees
-  the current digits. Codes are computed locally — nothing is sent to Google.
+- **Authenticator** widget: TOTP codes (same algorithm as Google Authenticator) computed **on the phone**. Paste a
+  Base32 secret or `otpauth://totp/…` URI, or scan a QR, on the widget itself. Secrets live in the Android Keystore
+  (AES-GCM) and never exist on the PC, in `config.json`, or on the USB/LAN API. Leftover TOTP secrets in an old
+  `config.json` are deleted on load (not migrated to the phone).
 - **Slack mentions** and **Slack to-dos** widgets, plus an **Inbox** template: unread mentions/DMs and incomplete
   Slack reminders. User token (`xoxp-…`, scopes `search:read`, `reminders:read`, optional `reminders:write`) in
   Settings › General › Slack. The PC talks to `api.slack.com` only while a Slack widget is on an enabled page.
-  The phone can mark a reminder done by id. Token never leaves the PC.
+  The phone can mark a reminder done by id. Token is stored in the OS keyring, never as plaintext in `config.json`.
+- **Secrets at rest:** Slack token and Cursor API key are encrypted with Windows DPAPI (CurrentUser), Linux Secret
+  Service (`secret-tool`), or macOS Keychain. `config.json` stores only the marker `keyring`. If no keyring is
+  available, PhoneBox refuses to save the value rather than write plaintext. Existing plaintext values are migrated
+  on load (or deleted, if the keyring is missing). Settings still masks as `****last4` and PreserveSecret still
+  keeps the stored value when the field is empty or masked.
 
 Fixes from an evidence-led audit. Each one was reproduced on the unchanged code before the fix (#88, #89, #90, #91).
 

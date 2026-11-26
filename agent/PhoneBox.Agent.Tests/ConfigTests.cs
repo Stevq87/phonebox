@@ -121,19 +121,30 @@ public class ConfigTests
     }
 
     [Fact]
-    public void TotpSecretsAndSlackTokensNeverReachThePhone()
+    public void LeftoverTotpSecretsAreDeletedAndNeverReachThePhone()
     {
-        var c = Load("""
+        var path = Path.Combine(Path.GetTempPath(), $"phonebox-cfg-{Guid.NewGuid():N}.json");
+        File.WriteAllText(path, """
         { "slack": { "token": "xoxp-super-secret-token" },
           "totp": [ { "id": "gh", "label": "GitHub", "secret": "JBSWY3DPEHPK3PXP" } ] }
         """);
-        var json = JsonSerializer.Serialize(c.ToPublic());
-        Assert.DoesNotContain("xoxp", json);
-        Assert.DoesNotContain("JBSWY3DPEHPK3PXP", json);
-        Assert.DoesNotContain("totp", json, StringComparison.OrdinalIgnoreCase);
-        var codes = Totp.Snapshot(c.Totp);
-        Assert.DoesNotContain("JBSWY3DPEHPK3PXP", JsonSerializer.Serialize(codes));
-        Assert.All(codes, a => Assert.Equal(6, a.Code.Length));
+        try
+        {
+            var store = new ConfigStore(path, new MemorySecretStore());
+            var c = store.Get();
+            var json = JsonSerializer.Serialize(c.ToPublic());
+            Assert.DoesNotContain("xoxp", json);
+            Assert.DoesNotContain("JBSWY3DPEHPK3PXP", json);
+            Assert.DoesNotContain("totp", json, StringComparison.OrdinalIgnoreCase);
+            Assert.True(c.Totp is null || c.Totp.Count == 0);
+            Assert.Equal("xoxp-super-secret-token", c.Slack.Token);
+            var disk = File.ReadAllText(path);
+            Assert.DoesNotContain("JBSWY3DPEHPK3PXP", disk);
+            Assert.DoesNotContain("xoxp-super-secret-token", disk);
+            Assert.DoesNotContain("totp", disk, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("keyring", disk);
+        }
+        finally { File.Delete(path); if (File.Exists(path + ".bak")) File.Delete(path + ".bak"); }
     }
 
     [Fact]
@@ -304,17 +315,18 @@ public class Hour12ConfigTests
 /// <summary>Secrets (API keys, tokens, passwords) must be masked when sent to the settings UI and preserved when saved back.</summary>
 public class SecretMaskingTests
 {
-    private static (ConfigStore Store, string Path) NewStore()
+    private static (ConfigStore Store, string Path, MemorySecretStore Vault) NewStore()
     {
         var path = Path.Combine(Path.GetTempPath(), $"phonebox-secrets-{Guid.NewGuid():N}.json");
         File.WriteAllText(path, "{}");
-        return (new ConfigStore(path), path);
+        var vault = new MemorySecretStore();
+        return (new ConfigStore(path, vault), path, vault);
     }
 
     [Fact]
     public void SecretsAreMaskedInToSettingsView()
     {
-        var (store, path) = NewStore();
+        var (store, path, _) = NewStore();
         try
         {
             // Save a config with real secrets
@@ -324,11 +336,15 @@ public class SecretMaskingTests
                 "homeAssistant": { "token": "hass-token-abcdef" },
                 "obs": { "password": "obs-pass-xyz" },
                 "cursor": { "apiKey": "cur_realkey123456" },
-                "slack": { "token": "xoxp-real-token-9876" },
-                "totp": [ { "id": "gh", "label": "GitHub", "secret": "JBSWY3DPEHPK3PXP" } ]
+                "slack": { "token": "xoxp-real-token-9876" }
             }
             """;
             Assert.Null(store.Save(saveJson));
+
+            var disk = File.ReadAllText(path);
+            Assert.DoesNotContain("cur_realkey123456", disk);
+            Assert.DoesNotContain("xoxp-real-token-9876", disk);
+            Assert.Contains("keyring", disk);
 
             // Get the masked version
             var masked = store.Get().ToSettingsView();
@@ -340,7 +356,7 @@ public class SecretMaskingTests
             Assert.Equal("****-xyz", masked.Obs.Password);
             Assert.Equal("****3456", masked.Cursor.ApiKey);
             Assert.Equal("****9876", masked.Slack.Token);
-            Assert.Equal("****3PXP", masked.Totp.Single().Secret);
+            Assert.True(masked.Totp is null || masked.Totp.Count == 0);
 
             // Short secrets should be fully masked
             var shortSecret = store.Get();
@@ -354,7 +370,7 @@ public class SecretMaskingTests
     [Fact]
     public void MaskedSecretsArePreservedOnSave()
     {
-        var (store, path) = NewStore();
+        var (store, path, _) = NewStore();
         try
         {
             // Save initial config with real secrets
@@ -365,7 +381,6 @@ public class SecretMaskingTests
                 "obs": { "enabled": true, "url": "ws://localhost:4455", "password": "obs-pass-xyz" },
                 "cursor": { "apiKey": "cur_realkey123456" },
                 "slack": { "token": "xoxp-real-token-9876" },
-                "totp": [ { "id": "gh", "label": "GitHub", "secret": "JBSWY3DPEHPK3PXP" } ],
                 "weather": { "city": "Test City", "lat": 50.0, "lon": 10.0 }
             }
             """;
@@ -376,7 +391,6 @@ public class SecretMaskingTests
             var originalObsPassword = store.Get().Obs.Password;
             var originalCursorKey = store.Get().Cursor.ApiKey;
             var originalSlackToken = store.Get().Slack.Token;
-            var originalTotpSecret = store.Get().Totp.Single().Secret;
 
             // Simulate the settings UI round-trip: get masked config, modify non-secret field, save back
             var masked = store.Get().ToSettingsView();
@@ -392,7 +406,6 @@ public class SecretMaskingTests
                 "obs": { "enabled": true, "url": "ws://localhost:4455", "password": "{{masked.Obs.Password}}" },
                 "cursor": { "apiKey": "{{masked.Cursor.ApiKey}}" },
                 "slack": { "token": "{{masked.Slack.Token}}" },
-                "totp": [ { "id": "gh", "label": "GitHub", "secret": "{{masked.Totp.Single().Secret}}" } ],
                 "weather": { "city": "Modified City", "lat": 50.0, "lon": 10.0 }
             }
             """;
@@ -408,7 +421,7 @@ public class SecretMaskingTests
             Assert.Equal(originalObsPassword, store.Get().Obs.Password);
             Assert.Equal(originalCursorKey, store.Get().Cursor.ApiKey);
             Assert.Equal(originalSlackToken, store.Get().Slack.Token);
-            Assert.Equal(originalTotpSecret, store.Get().Totp.Single().Secret);
+            Assert.DoesNotContain("cur_realkey123456", File.ReadAllText(path));
         }
         finally { File.Delete(path); File.Delete(path + ".bak"); }
     }
@@ -416,7 +429,7 @@ public class SecretMaskingTests
     [Fact]
     public void NewRealSecretsReplaceOldOnes()
     {
-        var (store, path) = NewStore();
+        var (store, path, _) = NewStore();
         try
         {
             // Save initial config
@@ -444,7 +457,7 @@ public class SecretMaskingTests
     [Fact]
     public void EmptyOrNullSecretsPreserveExisting()
     {
-        var (store, path) = NewStore();
+        var (store, path, _) = NewStore();
         try
         {
             // Save initial config
@@ -472,7 +485,7 @@ public class SecretMaskingTests
     [Fact]
     public void RealValuesCanBeCleared()
     {
-        var (store, path) = NewStore();
+        var (store, path, _) = NewStore();
         try
         {
             // Save initial config with secrets
@@ -498,5 +511,34 @@ public class SecretMaskingTests
             Assert.Equal("cur_toDelete123", store.Get().Cursor.ApiKey);
         }
         finally { File.Delete(path); File.Delete(path + ".bak"); }
+    }
+
+    [Fact]
+    public void AMissingOsKeyringRefusesToSaveAPlaintextCursorKey()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"phonebox-secrets-{Guid.NewGuid():N}.json");
+        File.WriteAllText(path, "{}");
+        try
+        {
+            var store = new ConfigStore(path, new UnavailableSecretStore("No keyring"));
+            var err = store.Save("""{ "cursor": { "apiKey": "cur_must_not_land_in_json" } }""");
+            Assert.Equal("No keyring", err);
+            Assert.DoesNotContain("cur_must_not_land_in_json", File.ReadAllText(path));
+        }
+        finally { File.Delete(path); if (File.Exists(path + ".bak")) File.Delete(path + ".bak"); }
+    }
+
+    [Fact]
+    public void LeftoverPlaintextIsDeletedWhenTheKeyringIsMissing()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"phonebox-secrets-{Guid.NewGuid():N}.json");
+        File.WriteAllText(path, """{ "cursor": { "apiKey": "cur_plain_leftover" } }""");
+        try
+        {
+            var store = new ConfigStore(path, new UnavailableSecretStore("No keyring"));
+            Assert.Null(store.Get().Cursor.ApiKey);
+            Assert.DoesNotContain("cur_plain_leftover", File.ReadAllText(path));
+        }
+        finally { File.Delete(path); if (File.Exists(path + ".bak")) File.Delete(path + ".bak"); }
     }
 }

@@ -19,8 +19,8 @@ public sealed class AgentConfig
     public UpdateConfig Updates { get; set; } = new();
     public CursorConfig Cursor { get; set; } = new();
     public SlackConfig Slack { get; set; } = new();
-    /// <summary>Google Authenticator-style TOTP accounts. Secrets never go to the phone.</summary>
-    public List<TotpAccount> Totp { get; set; } = [];
+    /// <summary>Leftover TOTP entries from older builds. Loaded only so they can be deleted; never written back or sent to the phone.</summary>
+    public List<TotpAccount>? Totp { get; set; }
     public ClaudeConfig Claude { get; set; } = new();
     public List<PageConfig> Pages { get; set; } = [];
     public List<Shortcut> Shortcuts { get; set; } = [];
@@ -92,13 +92,9 @@ public sealed class AgentConfig
                 WebhookToken = Mask(Lan.WebhookToken),
             },
             Updates = Updates,
-            Cursor = new CursorConfig { ApiKey = Mask(Cursor?.ApiKey) },
-            Slack = new SlackConfig { Token = Mask(Slack?.Token) },
-            Totp = (Totp ?? []).Select(a => new TotpAccount
-            {
-                Id = a.Id, Label = a.Label, Issuer = a.Issuer, Secret = Mask(a.Secret),
-                Digits = a.Digits, Period = a.Period,
-            }).ToList(),
+            Cursor = new CursorConfig { ApiKey = Mask(Hydrated(Cursor?.ApiKey)) },
+            Slack = new SlackConfig { Token = Mask(Hydrated(Slack?.Token)) },
+            Totp = null,
             Claude = Claude,
             Pages = Pages,
             Shortcuts = Shortcuts,
@@ -120,6 +116,8 @@ public sealed class AgentConfig
         };
         return masked;
     }
+
+    private static string? Hydrated(string? value) => SecretVault.IsPlainSecret(value) ? value : null;
 
     /// <summary>Ending processes is allowed when an enabled page has a processes widget that allows it.</summary>
     public IEnumerable<WidgetConfig> Widgets(bool enabledPagesOnly = false) => Pages.Where(p => !enabledPagesOnly || p.Enabled)
@@ -242,7 +240,7 @@ public sealed class TotpAccount
     public string Id { get; set; } = "";
     public string Label { get; set; } = "";
     public string? Issuer { get; set; }
-    /// <summary>Base32 secret or an otpauth:// URI when first saved. Never sent to the phone.</summary>
+    /// <summary>Leftover Base32 secret. Deleted on load; never sent to the phone or written back.</summary>
     public string? Secret { get; set; }
     public int Digits { get; set; } = 6;
     public int Period { get; set; } = 30;
@@ -411,8 +409,19 @@ public sealed class Shortcut
 }
 
 /// <summary>Reads/writes config.json; external edits are picked up on the next request.</summary>
-public sealed partial class ConfigStore(string path)
+public sealed partial class ConfigStore
 {
+    private readonly string path;
+    private readonly ISecretStore _secrets;
+
+    public ConfigStore(string path) : this(path, null) { }
+
+    public ConfigStore(string path, ISecretStore? secrets)
+    {
+        this.path = path;
+        _secrets = secrets ?? SecretVault.ForConfig(path);
+    }
+
     /// <summary>Pages a fresh install (or an empty page list) starts with.</summary>
     public static readonly string[] DefaultPages = ["home", "ai", "work", "system", "procs", "deck"];
 
@@ -456,8 +465,11 @@ public sealed partial class ConfigStore(string path)
                 if (stamp != _stamp)
                 {
                     _config = Normalize(JsonSerializer.Deserialize<AgentConfig>(File.ReadAllText(path), ReadOpts) ?? new());
-                    _stamp = stamp;
+                    if (MigrateSecretsUnlocked(_config))
+                        WriteUnlocked(_config);
+                    _stamp = File.Exists(path) ? File.GetLastWriteTimeUtc(path) : stamp;
                 }
+                HydrateUnlocked(_config);
             }
             catch (Exception ex)
             {
@@ -489,39 +501,94 @@ public sealed partial class ConfigStore(string path)
         cfg.Obs.Password = PreserveSecret(cfg.Obs.Password, current.Obs.Password);
         cfg.Cursor ??= new();
         cfg.Slack ??= new();
-        cfg.Cursor.ApiKey = PreserveSecret(cfg.Cursor.ApiKey, current.Cursor?.ApiKey);
-        cfg.Slack.Token = PreserveSecret(cfg.Slack.Token, current.Slack?.Token);
-        cfg.Totp ??= [];
-        var currentTotp = current.Totp ?? [];
-        for (var i = 0; i < cfg.Totp.Count; i++)
-        {
-            var incoming = cfg.Totp[i];
-            TotpAccount? old = null;
-            if (!string.IsNullOrWhiteSpace(incoming.Id))
-                old = currentTotp.FirstOrDefault(x => x.Id == incoming.Id);
-            old ??= i < currentTotp.Count ? currentTotp[i] : null;
-            incoming.Secret = PreserveSecret(incoming.Secret, old?.Secret);
-        }
+        cfg.Cursor.ApiKey = PreserveVault(cfg.Cursor.ApiKey, current.Cursor?.ApiKey);
+        cfg.Slack.Token = PreserveVault(cfg.Slack.Token, current.Slack?.Token);
+        cfg.Totp = null;
 
         cfg = Normalize(cfg);
         foreach (var s in cfg.Shortcuts)
             if (string.IsNullOrWhiteSpace(s.Cmd)) return $"Shortcut '{s.Label}' has no command";
         if (cfg.Weather.Lat is < -90 or > 90 || cfg.Weather.Lon is < -180 or > 180) return "Invalid weather location";
         if (!HhMm().IsMatch(cfg.Night.Start ?? "") || !HhMm().IsMatch(cfg.Night.End ?? "")) return "Night mode times must be in HH:MM format";
+        if (PersistVault(SecretNames.CursorApiKey, cfg.Cursor.ApiKey) is { } cursorErr) return cursorErr;
+        if (PersistVault(SecretNames.SlackToken, cfg.Slack.Token) is { } slackErr) return slackErr;
+        cfg.Cursor.ApiKey = _secrets.Get(SecretNames.CursorApiKey);
+        cfg.Slack.Token = _secrets.Get(SecretNames.SlackToken);
 
         lock (_lock)
         {
             if (expectedVersion is { } expected && File.Exists(path) && File.GetLastWriteTimeUtc(path).Ticks != expected) return Conflict;
-            Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
-            var tmp = path + ".tmp";
-            // owner-only on macOS/Linux: the file holds the Wi-Fi, webhook and Home Assistant keys
-            AppPaths.WriteAllTextPrivate(tmp, JsonSerializer.Serialize(cfg, WriteOpts));
-            if (File.Exists(path)) AppPaths.CopyPrivate(path, path + ".bak");
-            File.Move(tmp, path, overwrite: true);
+            WriteUnlocked(cfg);
+            HydrateUnlocked(cfg);
             _config = cfg;
             _stamp = _seen = File.GetLastWriteTimeUtc(path);
         }
         return null;
+    }
+
+    private static string? PreserveVault(string? incoming, string? current) =>
+        SecretVault.IsMarkerOrMasked(incoming) ? current : incoming;
+
+    private string? PersistVault(string name, string? value)
+    {
+        if (!SecretVault.IsPlainSecret(value)) return null;
+        if (!_secrets.Available) return _secrets.UnavailableMessage;
+        return _secrets.Set(name, value);
+    }
+
+    /// <summary>Move leftover plaintext Cursor/Slack values into the OS store and drop any TOTP secrets. Returns whether the file must be rewritten.</summary>
+    private bool MigrateSecretsUnlocked(AgentConfig c)
+    {
+        var dirty = false;
+        if (c.Totp is { Count: > 0 })
+        {
+            Console.Error.WriteLine("TOTP secrets were removed from config.json; add accounts on the phone (Authenticator widget). They were not sent over the network.");
+            c.Totp = null;
+            dirty = true;
+        }
+        dirty |= MigrateOne(SecretNames.CursorApiKey, c.Cursor.ApiKey, v => c.Cursor.ApiKey = v);
+        dirty |= MigrateOne(SecretNames.SlackToken, c.Slack.Token, v => c.Slack.Token = v);
+        return dirty;
+    }
+
+    private bool MigrateOne(string name, string? value, Action<string?> set)
+    {
+        if (!SecretVault.IsPlainSecret(value))
+        {
+            if (value == SecretNames.Marker) set(null);
+            return false;
+        }
+        set(null);
+        if (_secrets.Available && _secrets.Set(name, value) is null) return true;
+        Console.Error.WriteLine($"{name} was found in config.json and deleted. Re-enter it in Settings after the OS secret store is available. It was not kept in plaintext.");
+        return true;
+    }
+
+    private void HydrateUnlocked(AgentConfig c)
+    {
+        c.Cursor ??= new();
+        c.Slack ??= new();
+        c.Cursor.ApiKey = _secrets.Get(SecretNames.CursorApiKey);
+        c.Slack.Token = _secrets.Get(SecretNames.SlackToken);
+        c.Totp = null;
+    }
+
+    private void WriteUnlocked(AgentConfig c)
+    {
+        var cursor = c.Cursor.ApiKey;
+        var slack = c.Slack.Token;
+        var totp = c.Totp;
+        c.Cursor.ApiKey = _secrets.Get(SecretNames.CursorApiKey) is { Length: > 0 } ? SecretNames.Marker : null;
+        c.Slack.Token = _secrets.Get(SecretNames.SlackToken) is { Length: > 0 } ? SecretNames.Marker : null;
+        c.Totp = null;
+        Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
+        var tmp = path + ".tmp";
+        AppPaths.WriteAllTextPrivate(tmp, JsonSerializer.Serialize(c, WriteOpts));
+        if (File.Exists(path)) AppPaths.CopyPrivate(path, path + ".bak");
+        File.Move(tmp, path, overwrite: true);
+        c.Cursor.ApiKey = cursor;
+        c.Slack.Token = slack;
+        c.Totp = totp;
     }
 
     /// <summary>Fills in defaults: builds pages from templates, migrates old pages, generates unique ids.</summary>
@@ -594,24 +661,11 @@ public sealed partial class ConfigStore(string path)
         c.Calendars = (c.Calendars ?? []).Where(x => x is not null).Take(20).ToList();
         foreach (var cal in c.Calendars) { cal.Name = cal.Name?.Trim() ?? ""; cal.Url = cal.Url?.Trim() ?? ""; }
         c.Slack ??= new();
-        c.Slack.Token = string.IsNullOrWhiteSpace(c.Slack.Token) ? null : c.Slack.Token.Trim();
-        c.Totp = (c.Totp ?? []).Where(x => x is not null).Take(40).ToList();
-        var totpIds = new HashSet<string>();
-        foreach (var a in c.Totp)
-        {
-            a.Label = a.Label?.Trim() ?? "";
-            a.Issuer = string.IsNullOrWhiteSpace(a.Issuer) ? null : a.Issuer.Trim();
-            if (!string.IsNullOrWhiteSpace(a.Secret) && a.Secret.StartsWith("otpauth://", StringComparison.OrdinalIgnoreCase))
-                Totp.TryApplyInput(a.Secret, a);
-            a.Secret = string.IsNullOrWhiteSpace(a.Secret) ? null : Totp.NormalizeSecret(a.Secret);
-            a.Digits = a.Digits is 6 or 7 or 8 ? a.Digits : 6;
-            a.Period = a.Period is >= 10 and <= 120 ? a.Period : 30;
-            var id = Slug(string.IsNullOrWhiteSpace(a.Id) ? (a.Issuer ?? "") + " " + a.Label : a.Id);
-            if (id == "") id = "account";
-            var unique = id;
-            for (var i = 2; !totpIds.Add(unique); i++) unique = $"{id}-{i}";
-            a.Id = unique;
-        }
+        c.Cursor ??= new();
+        if (c.Slack.Token is { Length: > 0 }) c.Slack.Token = c.Slack.Token.Trim();
+        if (c.Cursor.ApiKey is { Length: > 0 }) c.Cursor.ApiKey = c.Cursor.ApiKey.Trim();
+        // TOTP lives on the phone. Any list still in the file is dropped on load (MigrateSecretsUnlocked).
+        c.Totp = null;
 
         c.Charge ??= new();
         c.Charge.Min = Math.Clamp(c.Charge.Min, 5, 95);

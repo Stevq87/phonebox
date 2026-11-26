@@ -38,6 +38,7 @@ import android.webkit.WebViewClient
 import androidx.webkit.WebViewAssetLoader
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import org.json.JSONArray
 import org.json.JSONObject
 
 /**
@@ -51,6 +52,7 @@ class MainActivity : Activity(), SensorEventListener {
     private lateinit var web: WebView
     private lateinit var link: AgentLink
     private lateinit var stream: AgentStream
+    private val totpStore by lazy { TotpStore(this) }
     @Volatile private var volumeKeysFlipPages = true
     private val sensors by lazy { getSystemService(SensorManager::class.java) }
     private var lastLux = -1f
@@ -509,10 +511,62 @@ class MainActivity : Activity(), SensorEventListener {
             
             return JSONObject().put("success", true).toString()
         }
+
+        /** Current TOTP codes. Secrets stay in the Android Keystore; this never goes to the PC. */
+        @JavascriptInterface
+        fun totpList(key: String): String {
+            if (!ok(key)) return "[]"
+            val arr = JSONArray()
+            for (v in totpStore.snapshot()) {
+                arr.put(
+                    JSONObject()
+                        .put("id", v.id)
+                        .put("label", v.label)
+                        .put("issuer", v.issuer ?: JSONObject.NULL)
+                        .put("code", v.code)
+                        .put("digits", v.digits)
+                        .put("period", v.period)
+                        .put("remaining", v.remaining)
+                )
+            }
+            return arr.toString()
+        }
+
+        @JavascriptInterface
+        fun totpAdd(key: String, raw: String, label: String): String {
+            if (!ok(key)) return JSONObject().put("ok", false).put("error", "Unauthorized").toString()
+            val err = totpStore.add(raw, label.ifBlank { null })
+            return if (err == null) JSONObject().put("ok", true).toString()
+            else JSONObject().put("ok", false).put("error", err).toString()
+        }
+
+        @JavascriptInterface
+        fun totpRemove(key: String, id: String): String {
+            if (!ok(key)) return JSONObject().put("ok", false).toString()
+            return JSONObject().put("ok", totpStore.remove(id)).toString()
+        }
+
+        @JavascriptInterface
+        fun totpScan(key: String) {
+            if (!ok(key)) return
+            runOnUiThread {
+                startActivityForResult(Intent(this@MainActivity, TotpScanActivity::class.java), REQ_TOTP_SCAN)
+            }
+        }
+    }
+
+    @Deprecated("startActivityForResult")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQ_TOTP_SCAN || resultCode != RESULT_OK) return
+        val uri = data?.getStringExtra(TotpScanActivity.EXTRA_URI) ?: return
+        val js = "window.onTotpScan && window.onTotpScan(${JSONObject.quote(uri)})"
+        web.evaluateJavascript(js, null)
     }
 
     companion object {
         private const val ASSET_HOST = "appassets.androidplatform.net"
+        private const val REQ_TOTP_SCAN = 72
         private val NO_STORE = mapOf("Cache-Control" to "no-store")
         private const val PANEL_HEADER = "X-PhoneBox-Panel"
         private val READ_ONLY_IMAGES = setOf("/agent/api/art", "/agent/api/procs/icon", "/agent/api/controls/radio-logo")

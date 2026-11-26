@@ -1259,8 +1259,17 @@ body.waking::after { opacity: 0; pointer-events: auto; transition: opacity .2s e
   width: 100%; text-align: left; border: 0; background: rgba(255,255,255,.04); color: inherit;
   border-radius: 10px; padding: 8px 10px; font: inherit; cursor: pointer;
 }
-.otp-row { grid-template-columns: 1fr auto; }
+.otp-row { grid-template-columns: 1fr auto auto; }
 .otp-meta { display: flex; flex-direction: column; min-width: 0; }
+.otp-del { width: 28px; height: 28px; border-radius: 8px; color: var(--muted); font-size: 18px; line-height: 1; }
+.otp-form { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; flex-shrink: 0; }
+.otp-form input {
+  width: 100%; border: 0; border-radius: 8px; padding: 8px 10px; font: inherit; font-size: 13px;
+  background: rgba(255,255,255,.08); color: inherit;
+  -webkit-user-select: text; user-select: text;
+}
+.otp-form-btns { display: flex; gap: 6px; flex-wrap: wrap; }
+.otp-form-btns .mini-btn { margin-left: 0; }
 .otp-label { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .otp-iss { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .otp-code { font-variant-numeric: tabular-nums; font-size: 22px; letter-spacing: .12em; font-weight: 700; }

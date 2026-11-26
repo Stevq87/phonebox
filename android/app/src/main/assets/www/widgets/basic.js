@@ -1,4 +1,4 @@
-import { $, API, D, LEVEL_COLOR, LOCALE, MEDIA_HTML, METRICS, Q_STYLE, S_ORDER, ago, api, averageColor, buzz, cfg, chart, color, cssVar, currentProcessesSort, emit, fillIcon, fmtClock, fmtDur, fmtHM, fmtMem, fmtReset, fmtTime, fmtValue, gotoProcesses, gpuMem, gpusOf, h, haptic, hasProcessesPage, hist, hour12, keyButton, levelOf, media, metricText, online, openSheet, paceInfo, pad, prRow, pushView, quotaProviders, r1, registerProcessesSorter, renderStatus, ringSvg, setArtColor, setMediaState, setVolDragging, shortDur, shortGpu, store, tick, toast, volDragging, wxBlock, wxIcon } from '../main.js';
+import { $, API, D, LEVEL_COLOR, LOCALE, MEDIA_HTML, METRICS, Q_STYLE, S_ORDER, ago, api, averageColor, bridge, buzz, cfg, chart, color, cssVar, currentProcessesSort, emit, fillIcon, fmtClock, fmtDur, fmtHM, fmtMem, fmtReset, fmtTime, fmtValue, gotoProcesses, gpuMem, gpusOf, h, haptic, hasProcessesPage, hist, hour12, keyButton, levelOf, media, metricText, online, openSheet, paceInfo, pad, prRow, pushView, quotaProviders, r1, registerProcessesSorter, renderStatus, ringSvg, setArtColor, setMediaState, setVolDragging, shortDur, shortGpu, store, tick, toast, volDragging, wxBlock, wxIcon } from '../main.js';
 import { W } from '../registry.js';
 import { invalidateDeckState } from './controls.js';
 
@@ -1203,34 +1203,99 @@ W['app-launcher'] = {
 };
 
 W.authenticator = {
-  needs: ['state'],
+  needs: ['tick'],
   create(box, { o }) {
-    const title = o.title ? h('div', 'w-title', o.title) : h('div', 'w-title', 'Authenticator');
+    const onPhone = !!bridge?.totpList;
+    const addBtn = h('button', 'mini-btn', '＋');
+    const title = h('div', 'w-title', o.title || 'Authenticator', onPhone ? addBtn : null);
     const list = h('div', 'otp-list');
-    box.append(title, list);
+    const form = h('div', 'otp-form');
+    form.hidden = true;
+    box.append(title, form, list);
     let last = '';
+    let armed = '';
     const copy = async (code) => {
       haptic();
       try { await navigator.clipboard.writeText(code); toast('Copied ' + code, 'ok'); }
       catch (_) { toast(code); }
     };
+    const fakeAccounts = () => {
+      const period = 30, remaining = period - Math.floor(Date.now() / 1000) % period || period;
+      const n = Math.floor(Date.now() / 1000 / period);
+      const code = String(100000 + (n * 17) % 900000).padStart(6, '0');
+      return [
+        { id: 'gh', label: 'GitHub', issuer: 'GitHub', code, digits: 6, period, remaining },
+        { id: 'goog', label: 'Google', issuer: 'Google', code: String((+code + 42) % 1000000).padStart(6, '0'), digits: 6, period, remaining },
+      ];
+    };
+    const read = () => {
+      if (onPhone) {
+        try { return JSON.parse(bridge.totpList()) || []; }
+        catch (_) { return []; }
+      }
+      return fakeAccounts();
+    };
+    const hideForm = () => { form.hidden = true; form.replaceChildren(); };
+    const addAccount = (raw, label) => {
+      if (!bridge?.totpAdd) return;
+      try {
+        const r = JSON.parse(bridge.totpAdd(raw, label || ''));
+        if (!r.ok) { toast(r.error || 'Could not add'); return; }
+        hideForm(); last = ''; toast('Account added', 'ok');
+      } catch (e) { toast('Could not add'); }
+    };
+    const showForm = (preset) => {
+      if (!onPhone) return;
+      const label = h('input');
+      label.type = 'text';
+      label.placeholder = 'Label (optional)';
+      const secret = h('input');
+      secret.type = 'password';
+      secret.placeholder = 'Base32 or otpauth://totp/…';
+      secret.autocomplete = 'off';
+      secret.spellcheck = false;
+      if (preset) secret.value = preset;
+      const save = h('button', 'mini-btn', 'Add');
+      const scan = bridge?.totpScan ? h('button', 'mini-btn', 'Scan QR') : null;
+      const cancel = h('button', 'mini-btn', 'Cancel');
+      save.addEventListener('click', () => { haptic(); addAccount(secret.value, label.value); });
+      cancel.addEventListener('click', () => { haptic(); hideForm(); });
+      if (scan) scan.addEventListener('click', () => { haptic(); bridge.totpScan(); });
+      form.hidden = false;
+      form.replaceChildren(label, secret, h('div', 'otp-form-btns', save, scan, cancel));
+      secret.focus();
+    };
+    addBtn.addEventListener('click', () => { haptic(); showForm(); });
+    window.onTotpScan = (uri) => { if (uri) addAccount(uri, ''); };
+    const remove = (id) => {
+      if (armed !== id) { armed = id; toast('Tap again to remove'); return; }
+      armed = '';
+      if (!bridge?.totpRemove) return;
+      try { JSON.parse(bridge.totpRemove(id)); } catch (_) {}
+      last = '';
+    };
     return {
       update() {
-        const accounts = D.state?.totp || [];
+        const accounts = read();
         const key = JSON.stringify(accounts);
         if (key === last) return;
         last = key;
         if (!accounts.length) {
-          list.replaceChildren(h('div', 'empty', 'No accounts yet.\nAdd secrets in Settings › General › Authenticator'));
+          list.replaceChildren(h('div', 'empty', onPhone
+            ? 'No accounts yet.\nTap ＋ to paste a secret or scan a QR on this phone.'
+            : 'Add accounts on the phone.\nSecrets never leave the Android Keystore.'));
           return;
         }
         list.replaceChildren(...accounts.map((a) => {
           const pct = a.period > 0 ? Math.max(0, Math.min(1, a.remaining / a.period)) : 0;
           const fill = document.createElement('i');
           fill.style.width = (pct * 100).toFixed(0) + '%';
+          const del = onPhone ? h('button', 'otp-del', '×') : null;
+          if (del) del.addEventListener('click', (e) => { e.stopPropagation(); haptic(); remove(a.id); });
           const row = h('button', 'otp-row' + (a.remaining <= 5 ? ' otp-hurry' : ''),
             h('div', 'otp-meta', h('span', 'otp-label', a.label), a.issuer ? h('span', 'otp-iss', a.issuer) : null),
             h('span', 'otp-code', a.code),
+            del,
             h('span', 'otp-bar', fill));
           row.type = 'button';
           row.addEventListener('click', () => copy(a.code));

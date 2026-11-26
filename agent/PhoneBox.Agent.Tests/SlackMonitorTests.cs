@@ -15,7 +15,7 @@ public class SlackMonitorTests : IDisposable
     {
         var path = Path.Combine(_dir, $"config-{Guid.NewGuid():N}.json");
         File.WriteAllText(path, JsonSerializer.Serialize(cfg));
-        return new ConfigStore(path);
+        return new ConfigStore(path, new MemorySecretStore());
     }
 
     [Fact]

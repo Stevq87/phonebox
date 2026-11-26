@@ -65,7 +65,6 @@
       claude: { phoneApprovals: true, timeoutSec: 90, onlyWhenAway: false },
       cursor: { apiKey: null },
       slack: { token: null },
-      totp: [],
       pages: PAGES.filter((id) => byId[id]).map((id) => {
         const t = byId[id], seen = {};
         return { appearance: null, id, title: t.title, icon: t.icon, enabled: true, idleSec: null, widgets: t.widgets.map((w) => {
@@ -201,15 +200,6 @@
       privacy: (() => { const on = (now() / 1000) % 60 < 20; return { mic: on, camera: false, micApps: on ? ['Zoom'] : [], cameraApps: [] }; })(),
       obs: { streaming: !!obs.streamingSince, recording: !!obs.recordingSince, recordPaused: obs.paused },
       toggles: { ...toggles, ...Object.fromEntries(muteKeys.map((id) => [id, audio.muted])) },
-      totp: (() => {
-        const period = 30, remaining = period - Math.floor(now() / 1000) % period || period;
-        const n = Math.floor(now() / 1000 / period);
-        const code = String(100000 + (n * 17) % 900000).padStart(6, '0');
-        return [
-          { id: 'gh', label: 'GitHub', issuer: 'GitHub', code, digits: 6, period, remaining },
-          { id: 'goog', label: 'Google', issuer: 'Google', code: String((+code + 42) % 1000000).padStart(6, '0'), digits: 6, period, remaining },
-        ];
-      })(),
     };
   }
 
