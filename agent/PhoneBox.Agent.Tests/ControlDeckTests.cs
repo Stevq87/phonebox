@@ -109,9 +109,9 @@ public sealed class ControlDeckTests
             Assert.Equal(["r-a"], native.PlayingRadios.ToArray());
 
             // disabling the playing station stops it and leaves nothing to resume
-            var json = File.ReadAllText(cfgPath).Replace("\"id\": \"r-a\", \"label\": \"A\", \"kind\": \"radio\", \"target\": \"https://example.com/a.mp3\", \"value\": 80 }",
-                "\"id\": \"r-a\", \"label\": \"A\", \"kind\": \"radio\", \"target\": \"https://example.com/a.mp3\", \"value\": 80, \"enabled\": false }");
-            Assert.Null(store.Save(json));
+            var cfg = store.Get();
+            cfg.Controls.Actions.Single(a => a.Id == "r-a").Enabled = false;
+            Assert.Null(store.Save(System.Text.Json.JsonSerializer.Serialize(cfg, ConfigStore.WriteOpts)));
             deck.StopDisabledControls();
             deck.ReconcileRadios(waitForGate: true);
             Assert.Empty(native.PlayingRadios);

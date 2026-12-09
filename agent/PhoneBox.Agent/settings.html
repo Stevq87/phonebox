@@ -449,7 +449,8 @@ dd { margin: 0; word-break: break-all; }
           <label>Cursor API key</label>
           <input type="password" data-bind="cursor.apiKey" autocomplete="off" placeholder="cur_...">
           <span class="hint">From <a href="https://cursor.com/dashboard" target="_blank" rel="noopener">cursor.com/dashboard</a> › Integrations › API keys.
-            Stored in the OS keyring (Windows DPAPI, Linux Secret Service, macOS Keychain) — never in <code>config.json</code>.
+            Stored in the OS keyring (Windows DPAPI, Linux Secret Service over D-Bus, macOS Keychain) — never in <code>config.json</code>.
+            On Linux, GNOME Keyring / KWallet is enough; <code>secret-tool</code> is not required.
             If no keyring is available, PhoneBox refuses to save the key rather than write it in plaintext.</span>
         </div>
       </div>
@@ -460,7 +461,8 @@ dd { margin: 0; word-break: break-all; }
           <a href="https://api.slack.com/apps" target="_blank" rel="noopener">api.slack.com/apps</a>, add user token scopes
           <code>search:read</code>, <code>reminders:read</code> and (to tick to-dos) <code>reminders:write</code>, install it
           in your workspace, and paste the User OAuth Token (<code>xoxp-…</code>). The token is stored in the OS keyring
-          (Windows DPAPI, Linux Secret Service, macOS Keychain), never in <code>config.json</code>. If no keyring is
+          (Windows DPAPI, Linux Secret Service over D-Bus, macOS Keychain), never in <code>config.json</code>.
+          On Linux, GNOME Keyring / KWallet is enough; <code>secret-tool</code> is not required. If no keyring is
           available, PhoneBox refuses to save it rather than write it in plaintext. The phone only sees mention titles and
           reminder text. The PC then talks to <code>api.slack.com</code> — that is Slack's cloud, not PhoneBox.</p>
         <div class="field" style="max-width:480px">
@@ -607,6 +609,7 @@ dd { margin: 0; word-break: break-all; }
         <div class="row" style="margin-bottom:8px"><label class="switch"><input type="checkbox" data-bind="lan.enabled"><span></span></label> Let the phone connect without the USB cable</div>
         <p class="hint" style="margin:0 0 12px">Pair a phone by plugging it in once over USB after turning this on (and restarting), or without a cable:
           <b>Pair a phone over Wi-Fi</b> shows a QR code to scan with the phone's camera.
+          The pairing key and webhook key are stored in the OS keyring (Windows DPAPI, Linux Secret Service over D-Bus, macOS Keychain), never in <code>config.json</code>.
           The phone then talks HTTPS to this PC, trusts only this PC's certificate and has to present a secret key.
           The phone and this PC must be on the same network &mdash; or both on <a href="https://tailscale.com" target="_blank" rel="noopener">Tailscale</a>, which also works from another place or across separate Wi-Fi networks.
           Windows Firewall asks once &mdash; allow it (tick the network type Tailscale uses, too).</p>
@@ -2433,7 +2436,9 @@ async function loadInfo() {
     $('lanHosts').textContent = lan.hosts.length
       ? lan.hosts.map((a) => a.startsWith('100.') ? a + ' (Tailscale)' : a).join(', ')
       : 'No LAN or Tailscale address found';
-    $('lanStatus').textContent = lan.active ? `Listening on port ${lan.port} (HTTPS)` : lan.configured ? 'Restart to start listening' : 'Off';
+    $('lanStatus').textContent = lan.notice
+      ? lan.notice
+      : lan.active ? `Listening on port ${lan.port} (HTTPS)` : lan.configured ? 'Restart to start listening' : 'Off';
     $('restartBtn').hidden = !lan.restartNeeded;
     renderUpdate(await (await fetch('/api/update')).json());
     renderWebhooks(lan);

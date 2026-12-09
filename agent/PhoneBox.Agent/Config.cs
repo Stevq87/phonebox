@@ -214,6 +214,9 @@ public sealed class LanConfig
     public string? Token { get; set; }
     /// <summary>Separate key for the webhook API from other machines (push/notify/goto/refresh only). May appear in URLs.</summary>
     public string? WebhookToken { get; set; }
+    /// <summary>Shown in Settings when Wi-Fi is off because there is no OS keyring. Never written to config.json.</summary>
+    [JsonIgnore]
+    public string? VaultNotice { get; set; }
 }
 
 public sealed class UpdateConfig
@@ -413,6 +416,7 @@ public sealed partial class ConfigStore
 {
     private readonly string path;
     private readonly ISecretStore _secrets;
+    private readonly LanHoldStore _hold;
 
     public ConfigStore(string path) : this(path, null) { }
 
@@ -420,6 +424,7 @@ public sealed partial class ConfigStore
     {
         this.path = path;
         _secrets = secrets ?? SecretVault.ForConfig(path);
+        _hold = new LanHoldStore(path);
     }
 
     /// <summary>Pages a fresh install (or an empty page list) starts with.</summary>
@@ -495,8 +500,8 @@ public sealed partial class ConfigStore
 
         // Preserve secrets that come back masked (****...) from the settings UI
         var current = Get();
-        cfg.Lan.Token = PreserveSecret(cfg.Lan.Token, current.Lan.Token);
-        cfg.Lan.WebhookToken = PreserveSecret(cfg.Lan.WebhookToken, current.Lan.WebhookToken);
+        cfg.Lan.Token = PreserveLan(cfg.Lan.Token, current.Lan.Token);
+        cfg.Lan.WebhookToken = PreserveLan(cfg.Lan.WebhookToken, current.Lan.WebhookToken);
         cfg.HomeAssistant.Token = PreserveSecret(cfg.HomeAssistant.Token, current.HomeAssistant.Token);
         cfg.Obs.Password = PreserveSecret(cfg.Obs.Password, current.Obs.Password);
         cfg.Cursor ??= new();
@@ -512,8 +517,11 @@ public sealed partial class ConfigStore
         if (!HhMm().IsMatch(cfg.Night.Start ?? "") || !HhMm().IsMatch(cfg.Night.End ?? "")) return "Night mode times must be in HH:MM format";
         if (PersistVault(SecretNames.CursorApiKey, cfg.Cursor.ApiKey) is { } cursorErr) return cursorErr;
         if (PersistVault(SecretNames.SlackToken, cfg.Slack.Token) is { } slackErr) return slackErr;
+        PersistLan(cfg);
         cfg.Cursor.ApiKey = _secrets.Get(SecretNames.CursorApiKey);
         cfg.Slack.Token = _secrets.Get(SecretNames.SlackToken);
+        cfg.Lan.Token = NonEmpty(_secrets.Get(SecretNames.LanToken)) ?? NonEmpty(_hold.Token) ?? cfg.Lan.Token;
+        cfg.Lan.WebhookToken = NonEmpty(_secrets.Get(SecretNames.LanWebhookToken)) ?? NonEmpty(_hold.WebhookToken) ?? cfg.Lan.WebhookToken;
 
         lock (_lock)
         {
@@ -529,11 +537,40 @@ public sealed partial class ConfigStore
     private static string? PreserveVault(string? incoming, string? current) =>
         SecretVault.IsMarkerOrMasked(incoming) ? current : incoming;
 
+    /// <summary>Masked / keyring marker keeps the stored value; empty means generate a new LAN token on save.</summary>
+    private static string? PreserveLan(string? incoming, string? current)
+    {
+        if (string.IsNullOrWhiteSpace(incoming)) return null;
+        if (incoming.StartsWith("****", StringComparison.Ordinal) || incoming == SecretNames.Marker || incoming == SecretNames.HoldMarker)
+            return current;
+        return incoming;
+    }
+
     private string? PersistVault(string name, string? value)
     {
         if (!SecretVault.IsPlainSecret(value)) return null;
         if (!_secrets.Available) return _secrets.UnavailableMessage;
         return _secrets.Set(name, value);
+    }
+
+    /// <summary>LAN tokens always stay (pairing). OS keyring if possible; otherwise an encrypted hold file and Wi-Fi is turned off.</summary>
+    private void PersistLan(AgentConfig cfg)
+    {
+        var token = cfg.Lan.Token;
+        var webhook = cfg.Lan.WebhookToken;
+        if (_secrets.Available)
+        {
+            var tErr = SecretVault.IsPlainSecret(token) ? _secrets.Set(SecretNames.LanToken, token) : null;
+            var hErr = SecretVault.IsPlainSecret(webhook) ? _secrets.Set(SecretNames.LanWebhookToken, webhook) : null;
+            if (tErr == null && hErr == null)
+            {
+                _hold.Clear();
+                return;
+            }
+        }
+        _hold.Save(token, webhook, cfg.Lan.Enabled);
+        cfg.Lan.Enabled = false;
+        Console.Error.WriteLine("Wi-Fi was turned off: no OS keyring. The pairing token is kept encrypted next to config.json. It will move to the keyring when Secret Service is available; the phone will not need to pair again.");
     }
 
     /// <summary>Move leftover plaintext Cursor/Slack values into the OS store and drop any TOTP secrets. Returns whether the file must be rewritten.</summary>
@@ -548,7 +585,38 @@ public sealed partial class ConfigStore
         }
         dirty |= MigrateOne(SecretNames.CursorApiKey, c.Cursor.ApiKey, v => c.Cursor.ApiKey = v);
         dirty |= MigrateOne(SecretNames.SlackToken, c.Slack.Token, v => c.Slack.Token = v);
+        dirty |= MigrateLanUnlocked(c);
         return dirty;
+    }
+
+    /// <summary>Move LAN tokens into the OS keyring (or the hold file). Never deletes them.</summary>
+    private bool MigrateLanUnlocked(AgentConfig c)
+    {
+        if (_secrets.Available && _hold.HasValues)
+        {
+            if (_hold.Token is { Length: > 0 }) _secrets.Set(SecretNames.LanToken, _hold.Token);
+            if (_hold.WebhookToken is { Length: > 0 }) _secrets.Set(SecretNames.LanWebhookToken, _hold.WebhookToken);
+            if (_hold.WasEnabled) c.Lan.Enabled = true;
+            _hold.Clear();
+            return true;
+        }
+
+        var tokenPlain = SecretVault.IsPlainSecret(c.Lan.Token);
+        var hookPlain = SecretVault.IsPlainSecret(c.Lan.WebhookToken);
+        if (!tokenPlain && !hookPlain) return false;
+
+        var token = tokenPlain ? c.Lan.Token : _secrets.Get(SecretNames.LanToken) ?? _hold.Token;
+        var hook = hookPlain ? c.Lan.WebhookToken : _secrets.Get(SecretNames.LanWebhookToken) ?? _hold.WebhookToken;
+        if (_secrets.Available)
+        {
+            var tErr = tokenPlain && token is { Length: > 0 } ? _secrets.Set(SecretNames.LanToken, token) : null;
+            var hErr = hookPlain && hook is { Length: > 0 } ? _secrets.Set(SecretNames.LanWebhookToken, hook) : null;
+            if (tErr == null && hErr == null) return true;
+        }
+        _hold.Save(token, hook, c.Lan.Enabled);
+        c.Lan.Enabled = false;
+        Console.Error.WriteLine("Wi-Fi was turned off: no OS keyring. The pairing token is kept encrypted next to config.json (lan-hold.enc). It will move to the keyring when Secret Service is available; the phone will not need to pair again.");
+        return true;
     }
 
     private bool MigrateOne(string name, string? value, Action<string?> set)
@@ -570,6 +638,14 @@ public sealed partial class ConfigStore
         c.Slack ??= new();
         c.Cursor.ApiKey = _secrets.Get(SecretNames.CursorApiKey);
         c.Slack.Token = _secrets.Get(SecretNames.SlackToken);
+        c.Lan.Token = NonEmpty(_secrets.Get(SecretNames.LanToken)) ?? NonEmpty(_hold.Token) ?? c.Lan.Token;
+        c.Lan.WebhookToken = NonEmpty(_secrets.Get(SecretNames.LanWebhookToken)) ?? NonEmpty(_hold.WebhookToken) ?? c.Lan.WebhookToken;
+        if (!_secrets.Available && _hold.HasValues)
+        {
+            c.Lan.Enabled = false;
+            c.Lan.VaultNotice = "Wi-Fi is off because there is no OS keyring. The pairing token is kept encrypted next to config.json and will move to the keyring when Secret Service is available. The phone will not need to pair again.";
+        }
+        else c.Lan.VaultNotice = null;
         c.Totp = null;
     }
 
@@ -577,9 +653,15 @@ public sealed partial class ConfigStore
     {
         var cursor = c.Cursor.ApiKey;
         var slack = c.Slack.Token;
+        var lanToken = c.Lan.Token;
+        var lanHook = c.Lan.WebhookToken;
+        var notice = c.Lan.VaultNotice;
         var totp = c.Totp;
         c.Cursor.ApiKey = _secrets.Get(SecretNames.CursorApiKey) is { Length: > 0 } ? SecretNames.Marker : null;
         c.Slack.Token = _secrets.Get(SecretNames.SlackToken) is { Length: > 0 } ? SecretNames.Marker : null;
+        c.Lan.Token = LanDiskMarker(SecretNames.LanToken, _hold.Token);
+        c.Lan.WebhookToken = LanDiskMarker(SecretNames.LanWebhookToken, _hold.WebhookToken);
+        c.Lan.VaultNotice = null;
         c.Totp = null;
         Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
         var tmp = path + ".tmp";
@@ -588,8 +670,18 @@ public sealed partial class ConfigStore
         File.Move(tmp, path, overwrite: true);
         c.Cursor.ApiKey = cursor;
         c.Slack.Token = slack;
+        c.Lan.Token = lanToken;
+        c.Lan.WebhookToken = lanHook;
+        c.Lan.VaultNotice = notice;
         c.Totp = totp;
     }
+
+    private static string? NonEmpty(string? value) => string.IsNullOrEmpty(value) ? null : value;
+
+    private string? LanDiskMarker(string name, string? held) =>
+        NonEmpty(_secrets.Get(name)) is not null ? SecretNames.Marker
+        : NonEmpty(held) is not null ? SecretNames.HoldMarker
+        : null;
 
     /// <summary>Fills in defaults: builds pages from templates, migrates old pages, generates unique ids.</summary>
     private static AgentConfig Normalize(AgentConfig c)
@@ -794,6 +886,9 @@ public sealed partial class ConfigStore
         }
     }
 
+    private static bool DiskLanMatches(string? disk, string? live) =>
+        disk == live || (SecretVault.IsMarkerOrMasked(disk) && !string.IsNullOrEmpty(live));
+
     private static string NewToken() =>
         Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
 
@@ -807,7 +902,7 @@ public sealed partial class ConfigStore
             var onDisk = JsonSerializer.Deserialize<AgentConfig>(File.ReadAllText(path), ReadOpts);
             var damagedIcons = (onDisk?.Pages ?? []).Any(p => p is not null && IconText.Repair(p.Icon) != p.Icon)
                 || (onDisk?.Shortcuts ?? []).Any(s => s is not null && IconText.Repair(s.Icon) != s.Icon);
-            if (!damagedIcons && onDisk?.Lan?.Token == c.Lan.Token && onDisk?.Lan?.WebhookToken == c.Lan.WebhookToken) return;
+            if (!damagedIcons && DiskLanMatches(onDisk?.Lan?.Token, c.Lan.Token) && DiskLanMatches(onDisk?.Lan?.WebhookToken, c.Lan.WebhookToken)) return;
         }
         catch { }
         Save(JsonSerializer.Serialize(c, WriteOpts), version);

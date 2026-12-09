@@ -11,7 +11,12 @@ public class ConfigTests
         var path = Path.Combine(Path.GetTempPath(), $"phonebox-cfg-{Guid.NewGuid():N}.json");
         File.WriteAllText(path, json);
         try { return new ConfigStore(path).Get(); }
-        finally { File.Delete(path); }
+        finally
+        {
+            File.Delete(path);
+            if (File.Exists(path + ".bak")) File.Delete(path + ".bak");
+            if (File.Exists(path + ".lan-hold.enc")) File.Delete(path + ".lan-hold.enc");
+        }
     }
 
     [Fact]
@@ -344,6 +349,8 @@ public class SecretMaskingTests
             var disk = File.ReadAllText(path);
             Assert.DoesNotContain("cur_realkey123456", disk);
             Assert.DoesNotContain("xoxp-real-token-9876", disk);
+            Assert.DoesNotContain("secret-lan-token-12345", disk);
+            Assert.DoesNotContain("secret-webhook-67890", disk);
             Assert.Contains("keyring", disk);
 
             // Get the masked version
@@ -421,7 +428,10 @@ public class SecretMaskingTests
             Assert.Equal(originalObsPassword, store.Get().Obs.Password);
             Assert.Equal(originalCursorKey, store.Get().Cursor.ApiKey);
             Assert.Equal(originalSlackToken, store.Get().Slack.Token);
-            Assert.DoesNotContain("cur_realkey123456", File.ReadAllText(path));
+            var disk = File.ReadAllText(path);
+            Assert.DoesNotContain("cur_realkey123456", disk);
+            Assert.DoesNotContain("secret-lan-token-12345", disk);
+            Assert.DoesNotContain("secret-webhook-67890", disk);
         }
         finally { File.Delete(path); File.Delete(path + ".bak"); }
     }

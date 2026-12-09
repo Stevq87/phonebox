@@ -18,11 +18,13 @@
   Slack reminders. User token (`xoxp-…`, scopes `search:read`, `reminders:read`, optional `reminders:write`) in
   Settings › General › Slack. The PC talks to `api.slack.com` only while a Slack widget is on an enabled page.
   The phone can mark a reminder done by id. Token is stored in the OS keyring, never as plaintext in `config.json`.
-- **Secrets at rest:** Slack token and Cursor API key are encrypted with Windows DPAPI (CurrentUser), Linux Secret
-  Service (`secret-tool`), or macOS Keychain. `config.json` stores only the marker `keyring`. If no keyring is
-  available, PhoneBox refuses to save the value rather than write plaintext. Existing plaintext values are migrated
-  on load (or deleted, if the keyring is missing). Settings still masks as `****last4` and PreserveSecret still
-  keeps the stored value when the field is empty or masked.
+- **Secrets at rest:** Slack token, Cursor API key, and the Wi-Fi pairing / webhook tokens are encrypted with
+  Windows DPAPI (CurrentUser), Linux Secret Service over D-Bus (`org.freedesktop.secrets`; `secret-tool` is optional),
+  or macOS Keychain. `config.json` stores only the marker `keyring`. If no keyring is available, Slack/Cursor are
+  refused rather than written in plaintext. LAN tokens are never deleted: Wi-Fi is turned off and the values sit in
+  `lan-hold.enc` (AES-GCM) until a keyring appears, then they are promoted and pairing is kept. Existing plaintext
+  LAN tokens migrate on load (the phone does not re-pair). Settings still masks as `****last4`; **New key** still
+  regenerates the pairing token.
 
 Fixes from an evidence-led audit. Each one was reproduced on the unchanged code before the fix (#88, #89, #90, #91).
 

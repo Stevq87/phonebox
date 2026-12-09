@@ -4,20 +4,27 @@ PhoneBox has no accounts, no servers of its own, no telemetry, no analytics and 
 receives any data from you. This page lists every place the agent (on your computer) and the Android app (on your
 phone) connect to, so you can see exactly what leaves your machine and turn it off.
 
-Last updated: 2026-11-26 (this fork: Authenticator on the phone, Slack/Cursor in the OS keyring).
+Last updated: 2026-12-09 (this fork: Authenticator on the phone; Slack/Cursor/LAN tokens in the OS keyring).
 
 ## What stays on your devices
 
 - **Settings and layouts**: `config.json` in `%APPDATA%\PhoneBox` (Windows), `~/.config/PhoneBox` (Linux) or
   `~/Library/Application Support/PhoneBox` (macOS), plus `data.json` (pushed values and notifications) next to it.
   On macOS and Linux these files are readable only by your user (0600). `config.json` never holds the Slack token,
-  the Cursor API key, or TOTP secrets. Slack and Cursor values are stored as the marker `keyring`; the real values
-  live in the OS secret store (below).
-- **Slack token and Cursor API key**: Windows DPAPI (`CurrentUser`, ciphertext in a `secrets/` folder next to
-  `config.json`); Linux Secret Service via `secret-tool` (GNOME Keyring / KWallet); macOS Keychain (service
-  `net.oxog.phonebox`). If no keyring is available, PhoneBox refuses to save the value rather than write it in
-  plaintext. Leftover plaintext in an old `config.json` is encrypted into the keyring on load, or deleted if the
-  keyring is missing (re-enter it in Settings afterwards). Settings shows only `****` plus the last 4 characters.
+  the Cursor API key, the Wi-Fi pairing token, the webhook key, or TOTP secrets. Slack, Cursor and LAN values are
+  stored as the marker `keyring` (or `hold` for LAN while there is no keyring); the real values live in the OS
+  secret store (below).
+- **Slack token, Cursor API key, and LAN pairing / webhook tokens**: Windows DPAPI (`CurrentUser`, ciphertext in a
+  `secrets/` folder next to `config.json`); Linux Secret Service over D-Bus (`org.freedesktop.secrets`, GNOME Keyring
+  / KWallet — `secret-tool` is not required); macOS Keychain (service `net.oxog.phonebox`). Settings shows only
+  `****` plus the last 4 characters. **New key** still regenerates the Wi-Fi pairing token.
+- **If no keyring is available**: Slack and Cursor values are refused (never written in plaintext; leftover
+  plaintext is deleted). LAN tokens are never deleted: Wi-Fi is turned off, the tokens move to an AES-256-GCM file
+  `lan-hold.enc` next to `config.json` (mode 0600; wrapping key from this user + machine so the JSON stays free of
+  secrets). The same logged-in user can still decrypt that file, like an unlocked keyring — the point is that
+  `config.json`, gists and backups no longer contain the pairing key. When Secret Service / DPAPI / Keychain is
+  available, the hold file is promoted into the keyring, Wi-Fi is turned back on if it was on, and the phone does
+  not need to pair again.
 - **Last Claude quota reading**: `claude-quota.json` next to the log (usage percentages and reset times, no token),
   so the panel can show the last values after a restart.
 - **Log**: `agent.log` in `%LOCALAPPDATA%\PhoneBox` (Windows), `~/.local/share/PhoneBox` (Linux) or

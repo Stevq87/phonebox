@@ -8,6 +8,7 @@ public class SecretVaultTests
     [InlineData("", false)]
     [InlineData("   ", false)]
     [InlineData("keyring", false)]
+    [InlineData("hold", false)]
     [InlineData("****3456", false)]
     [InlineData("cur_realkey123456", true)]
     [InlineData("xoxp-real-token", true)]

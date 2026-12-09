@@ -4,7 +4,7 @@ using System.Text;
 
 namespace PhoneBox.Agent;
 
-/// <summary>OS keyring for the Slack token and Cursor API key. config.json stores only the marker <c>keyring</c>.</summary>
+/// <summary>OS keyring for Slack, Cursor and LAN tokens. config.json stores only the marker <c>keyring</c> (or <c>hold</c> for LAN).</summary>
 public interface ISecretStore
 {
     bool Available { get; }
@@ -18,7 +18,10 @@ public static class SecretNames
 {
     public const string CursorApiKey = "cursor.apiKey";
     public const string SlackToken = "slack.token";
+    public const string LanToken = "lan.token";
+    public const string LanWebhookToken = "lan.webhookToken";
     public const string Marker = "keyring";
+    public const string HoldMarker = "hold";
 }
 
 public static class SecretVault
@@ -28,13 +31,16 @@ public static class SecretVault
     {
         var dir = Path.GetDirectoryName(Path.GetFullPath(configPath)) ?? AppPaths.ConfigDir;
         if (OperatingSystem.IsWindows()) return new DpapiSecretStore(Path.Combine(dir, "secrets"));
-        if (OperatingSystem.IsLinux()) return new LibsecretStore();
+        if (OperatingSystem.IsLinux()) return new LinuxSecretStore();
         if (OperatingSystem.IsMacOS()) return new MacKeychainStore();
         return new UnavailableSecretStore("This operating system has no supported secret store. PhoneBox will not write API keys to config.json.");
     }
 
     public static bool IsMarkerOrMasked(string? value) =>
-        string.IsNullOrWhiteSpace(value) || value == SecretNames.Marker || value.StartsWith("****", StringComparison.Ordinal);
+        string.IsNullOrWhiteSpace(value)
+        || value == SecretNames.Marker
+        || value == SecretNames.HoldMarker
+        || value.StartsWith("****", StringComparison.Ordinal);
 
     public static bool IsPlainSecret(string? value) => !IsMarkerOrMasked(value);
 }
@@ -114,14 +120,29 @@ internal sealed class DpapiSecretStore(string dir) : ISecretStore
     }
 }
 
-/// <summary>Linux Secret Service via <c>secret-tool</c> (GNOME Keyring, KWallet). Fails closed if no keyring is present.</summary>
-internal sealed class LibsecretStore : ISecretStore
+/// <summary>Linux: D-Bus Secret Service first (GNOME Keyring without secret-tool), then the secret-tool CLI.</summary>
+internal sealed class LinuxSecretStore : ISecretStore
+{
+    private readonly DbusSecretServiceStore _dbus = new();
+    private readonly LibsecretCliStore _cli = new();
+
+    private ISecretStore Inner => _dbus.Available ? _dbus : _cli;
+
+    public bool Available => _dbus.Available || _cli.Available;
+    public string UnavailableMessage =>
+        "No Secret Service keyring (GNOME Keyring or KWallet on the session bus). PhoneBox talks to org.freedesktop.secrets over D-Bus; secret-tool is optional. It will not store API keys in config.json.";
+    public string? Get(string name) => Inner.Get(name);
+    public string? Set(string name, string? value) => Inner.Set(name, value);
+}
+
+/// <summary>Linux Secret Service via <c>secret-tool</c>, used only when the D-Bus client cannot open a session.</summary>
+internal sealed class LibsecretCliStore : ISecretStore
 {
     private readonly string? _tool = ToolProcess.Find("secret-tool");
 
     public bool Available => _tool != null;
     public string UnavailableMessage =>
-        "No Secret Service keyring (install GNOME Keyring or KWallet and the secret-tool command). PhoneBox will not store API keys in config.json.";
+        "No Secret Service keyring (GNOME Keyring or KWallet). PhoneBox will not store API keys in config.json.";
 
     public string? Get(string name)
     {

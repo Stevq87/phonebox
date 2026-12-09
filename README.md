@@ -552,8 +552,11 @@ flowchart LR
   with the paired key. Settings, shortcut tests and pairing stay local. **New key** in the settings unpairs all phones.
 - The phone only ever sends a shortcut **id**; commands are defined on the PC. Command widgets work the same way:
   the phone asks for a widget's output and never sees the command.
-- `config.json` (with the Wi-Fi, webhook and Home Assistant keys), its backup and the pushed data are readable only by
-  your user on macOS and Linux (0600); on Windows they live in your profile folder.
+- `config.json` never holds the Wi-Fi pairing token, webhook key, Slack token or Cursor API key (markers `keyring` /
+  `hold` only). The real values live in the OS keyring (Windows DPAPI, Linux Secret Service over D-Bus, macOS
+  Keychain). Home Assistant keys, the config backup and pushed data are readable only by your user on macOS and
+  Linux (0600); on Windows they live in your profile folder. If Linux has no keyring, Wi-Fi is turned off and the
+  pairing token is kept in `lan-hold.enc` until Secret Service is available — the phone does not re-pair.
 - Webhooks from other machines need the separate webhook key, which cannot open the phone API and can be replaced
   on its own.
 - Ending processes is limited to your own session, never touches a list of Windows-critical processes, and can be
@@ -575,8 +578,9 @@ flowchart LR
   or scan a QR). Leftover TOTP secrets in an old `config.json` are deleted on load, not sent to the phone.
   PhoneBox cannot read Google Authenticator's app database.
 - **Slack mentions / to-dos:** optional. With a user token and a Slack widget on an enabled page, the **PC** talks
-  to `api.slack.com`. The token is stored in the OS keyring (Windows DPAPI, Linux Secret Service, macOS Keychain),
-  never as plaintext in `config.json`. If no keyring is available, PhoneBox refuses to save the token. The phone
+  to `api.slack.com`. The token is stored in the OS keyring (Windows DPAPI, Linux Secret Service over D-Bus, macOS
+  Keychain), never as plaintext in `config.json`. `secret-tool` is not required. If no keyring is available, PhoneBox
+  refuses to save the token. The phone
   only sees titles and reminder text, and can complete a reminder by id. Forking this repo does not change that:
   unused widgets send nothing, used ones still reach Slack's servers from your PC.
 - **Cursor API key:** same OS keyring as Slack. `config.json` keeps only the marker `keyring`.

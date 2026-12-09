@@ -17,6 +17,7 @@
   "cursor": { "apiKey": null },
   // Slack user token xoxp-… — same Keychain. Widgets stay idle until a token is stored.
   "slack": { "token": null },
+  // lan.token / lan.webhookToken are also stored in the Keychain (or lan-hold.enc if none). Never plaintext here.
 
   // Night mode: between these times the screen dims and only the clock stays. Tap to wake it for 30 s.
   "night": { "enabled": true, "start": "00:30", "end": "07:30", "brightness": 0.02 },
