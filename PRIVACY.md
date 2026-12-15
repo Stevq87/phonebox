@@ -4,28 +4,51 @@ PhoneBox has no accounts, no servers of its own, no telemetry, no analytics and 
 receives any data from you. This page lists every place the agent (on your computer) and the Android app (on your
 phone) connect to, so you can see exactly what leaves your machine and turn it off.
 
-Last updated: 2026-11-15 (PhoneBox 0.9.6).
+Last updated: 2026-12-09 (this fork: Authenticator on the phone; Slack/Cursor/LAN tokens in the OS keyring).
 
 ## What stays on your devices
 
 - **Settings and layouts**: `config.json` in `%APPDATA%\PhoneBox` (Windows), `~/.config/PhoneBox` (Linux) or
   `~/Library/Application Support/PhoneBox` (macOS), plus `data.json` (pushed values and notifications) next to it.
-  On macOS and Linux these files are readable only by your user (0600).
+  On macOS and Linux these files are readable only by your user (0600). `config.json` never holds the Slack token,
+  the Cursor API key, the Wi-Fi pairing token, the webhook key, or TOTP secrets. Slack, Cursor and LAN values are
+  stored as the marker `keyring` (or `hold` for LAN while there is no keyring); the real values live in the OS
+  secret store (below).
+- **Slack token, Cursor API key, and LAN pairing / webhook tokens**: Windows DPAPI (`CurrentUser`, ciphertext in a
+  `secrets/` folder next to `config.json`); Linux Secret Service over D-Bus (`org.freedesktop.secrets`, GNOME Keyring
+  / KWallet — `secret-tool` is not required); macOS Keychain (service `net.oxog.phonebox`). Settings shows only
+  `****` plus the last 4 characters. **New key** still regenerates the Wi-Fi pairing token.
+- **If no keyring is available**: Slack and Cursor values are refused (never written in plaintext; leftover
+  plaintext is deleted). LAN tokens are never deleted: Wi-Fi is turned off, the tokens move to an AES-256-GCM file
+  `lan-hold.enc` next to `config.json` (mode 0600; wrapping key from this user + machine so the JSON stays free of
+  secrets). The same logged-in user can still decrypt that file, like an unlocked keyring — the point is that
+  `config.json`, gists and backups no longer contain the pairing key. When Secret Service / DPAPI / Keychain is
+  available, the hold file is promoted into the keyring, Wi-Fi is turned back on if it was on, and the phone does
+  not need to pair again.
 - **Last Claude quota reading**: `claude-quota.json` next to the log (usage percentages and reset times, no token),
   so the panel can show the last values after a restart.
 - **Log**: `agent.log` in `%LOCALAPPDATA%\PhoneBox` (Windows), `~/.local/share/PhoneBox` (Linux) or
   `~/Library/Application Support/PhoneBox` (macOS).
-- **Phone app**: caches (weather, rates, widget state) in its own app storage. The app asks for two permissions only:
-  `INTERNET` and `VIBRATE`.
+- **Phone app**: caches (weather, rates, widget state) in its own app storage. TOTP secrets live only on the phone:
+  an AES-GCM key in the Android Keystore encrypts `totp.enc` in the app's private files. The secret never goes to
+  the PC, `config.json`, or the USB / LAN API. Add accounts on the Authenticator widget (paste Base32 / `otpauth://`
+  or scan a QR). Leftover TOTP secrets in an old `config.json` are deleted on load; they are not sent to the phone.
+  PhoneBox cannot read the Google Authenticator app's database. The app asks for `INTERNET`, `VIBRATE`, and
+  (optional, only if you scan a QR) `CAMERA`.
 - **Computer data shown on the panel** (CPU, GPU, memory, disks, processes, media, volume, AI coding sessions and
   quotas, Docker / Podman, OBS) is read locally and goes only to your phone: over the USB cable (`adb reverse` to
   `127.0.0.1`) or, after pairing, over Wi-Fi / Tailscale with a pinned certificate and a key.
+- **A personal GitHub fork does not air-gap PhoneBox.** The panel still talks only to your PC. Optional widgets
+  that you turn on (Slack, GitHub, Cursor Cloud Agents, weather, …) still make those outbound calls from the PC
+  or the phone. Unused widgets send nothing. PhoneBox itself has no cloud.
 - **Local services**: LibreHardwareMonitor's web server (`127.0.0.1:8085`), a running Antigravity language server
   (loopback), the Docker / Podman socket and OBS WebSocket are local connections.
 
 [`scripts/uninstall.ps1 -Purge`](scripts/uninstall.ps1) and [`scripts/uninstall.sh --purge`](scripts/uninstall.sh)
-remove the agent together with its settings, pushed data and log (without the switch, settings are kept). Uninstalling
-the Android app removes everything on the phone.
+remove the agent together with its settings, pushed data, log, and (on Windows) the DPAPI `secrets/` folder.
+Uninstalling the Android app removes TOTP secrets on the phone. Linux Secret Service and macOS Keychain entries
+(`application=phonebox` / service `net.oxog.phonebox`) are not deleted by purge — remove them from the OS keyring
+if you want them gone.
 
 ## Connections made by default
 
@@ -47,6 +70,9 @@ identifies your GitHub account to GitHub.
 |---|---|---|
 | Claude quota | `api.anthropic.com/api/oauth/usage` | The OAuth token Claude Code stores in `~/.claude/.credentials.json`, read-only; PhoneBox never refreshes it |
 | GitHub widget | `api.github.com`, through your own GitHub CLI (`gh`) | Whatever `gh` sends with its own sign-in |
+| Cursor Cloud Agents widget | `api.cursor.com` | Your Cursor API key (Settings › General › Cursor; OS keyring), only while the widget is on an enabled page |
+| Slack mentions / to-dos | `api.slack.com` (`auth.test`, `search.messages`, `reminders.list`; `reminders.complete` when you tick a to-do) | Your Slack user token (`xoxp-…`, OS keyring). Sent only from this computer, only while a Slack widget is on an enabled page. The phone sees mention titles and reminder text, never the token |
+| Authenticator widget | nowhere (local HMAC-SHA1 TOTP on the phone) | Nothing leaves the phone. Secrets never go to the PC |
 | Hacker News widget (phone) | `hacker-news.firebaseio.com` | Nothing but the request |
 | Exchange rates widget (phone) | `api.frankfurter.dev` | The currencies you chose |
 | Crypto widget (phone) | `api.coingecko.com` | The coins and currency you chose |

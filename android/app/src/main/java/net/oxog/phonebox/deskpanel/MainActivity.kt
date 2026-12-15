@@ -38,6 +38,7 @@ import android.webkit.WebViewClient
 import androidx.webkit.WebViewAssetLoader
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import org.json.JSONArray
 import org.json.JSONObject
 
 /**
@@ -51,6 +52,7 @@ class MainActivity : Activity(), SensorEventListener {
     private lateinit var web: WebView
     private lateinit var link: AgentLink
     private lateinit var stream: AgentStream
+    private val totpStore by lazy { TotpStore(this) }
     @Volatile private var volumeKeysFlipPages = true
     private val sensors by lazy { getSystemService(SensorManager::class.java) }
     private var lastLux = -1f
@@ -416,10 +418,155 @@ class MainActivity : Activity(), SensorEventListener {
 
         @JavascriptInterface
         fun version(key: String): String = if (ok(key)) packageManager.getPackageInfo(packageName, 0).versionName ?: "" else ""
+
+        /**
+         * Get installed launchable apps for the app launcher widget.
+         * Returns JSON array with {packageName, appName, icon (base64 PNG)}.
+         */
+        @JavascriptInterface
+        fun installedApps(key: String): String {
+            if (!ok(key)) return "[]"
+            try {
+                val mainIntent = Intent(Intent.ACTION_MAIN, null).apply {
+                    addCategory(Intent.CATEGORY_LAUNCHER)
+                }
+                val apps = packageManager.queryIntentActivities(mainIntent, 0)
+                    .filter { it.activityInfo.packageName != packageName } // exclude PhoneBox itself
+                    .sortedBy { it.loadLabel(packageManager).toString().lowercase() }
+                    .map { resolveInfo ->
+                        val packageName = resolveInfo.activityInfo.packageName
+                        val appName = resolveInfo.loadLabel(packageManager).toString()
+                        // Get app icon as base64 PNG
+                        val icon = try {
+                            val drawable = resolveInfo.loadIcon(packageManager)
+                            val bitmap = android.graphics.Bitmap.createBitmap(
+                                96, 96, android.graphics.Bitmap.Config.ARGB_8888
+                            )
+                            val canvas = android.graphics.Canvas(bitmap)
+                            drawable.setBounds(0, 0, canvas.width, canvas.height)
+                            drawable.draw(canvas)
+                            val stream = java.io.ByteArrayOutputStream()
+                            bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, stream)
+                            android.util.Base64.encodeToString(stream.toByteArray(), android.util.Base64.NO_WRAP)
+                        } catch (_: Exception) {
+                            ""
+                        }
+                        JSONObject()
+                            .put("packageName", packageName)
+                            .put("appName", appName)
+                            .put("icon", icon)
+                    }
+                return org.json.JSONArray(apps).toString()
+            } catch (e: Exception) {
+                Log.e("PhoneBox", "Failed to get installed apps", e)
+                return "[]"
+            }
+        }
+
+        /**
+         * Launch an app by package name. Returns {success: boolean, error?: string}.
+         * Handles kiosk mode considerations.
+         */
+        @JavascriptInterface
+        fun launchApp(key: String, packageName: String): String {
+            if (!ok(key)) return JSONObject().put("success", false).put("error", "Unauthorized").toString()
+            
+            runOnUiThread {
+                try {
+                    // Check if device is in lock task mode (screen pinning)
+                    val activityManager = getSystemService(ActivityManager::class.java)
+                    val lockTaskMode = activityManager.lockTaskModeState
+                    
+                    if (lockTaskMode != ActivityManager.LOCK_TASK_MODE_NONE) {
+                        // Device is pinned - show a toast explaining the limitation
+                        android.widget.Toast.makeText(
+                            this@MainActivity,
+                            "Screen pinning is active. Unpin (Back+Overview) to launch other apps.",
+                            android.widget.Toast.LENGTH_LONG
+                        ).show()
+                        return@runOnUiThread
+                    }
+                    
+                    // Launch the app
+                    val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
+                    if (launchIntent != null) {
+                        launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        startActivity(launchIntent)
+                    } else {
+                        android.widget.Toast.makeText(
+                            this@MainActivity,
+                            "Cannot launch app",
+                            android.widget.Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                } catch (e: Exception) {
+                    Log.e("PhoneBox", "Failed to launch app: $packageName", e)
+                    android.widget.Toast.makeText(
+                        this@MainActivity,
+                        "Error launching app",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+            
+            return JSONObject().put("success", true).toString()
+        }
+
+        /** Current TOTP codes. Secrets stay in the Android Keystore; this never goes to the PC. */
+        @JavascriptInterface
+        fun totpList(key: String): String {
+            if (!ok(key)) return "[]"
+            val arr = JSONArray()
+            for (v in totpStore.snapshot()) {
+                arr.put(
+                    JSONObject()
+                        .put("id", v.id)
+                        .put("label", v.label)
+                        .put("issuer", v.issuer ?: JSONObject.NULL)
+                        .put("code", v.code)
+                        .put("digits", v.digits)
+                        .put("period", v.period)
+                        .put("remaining", v.remaining)
+                )
+            }
+            return arr.toString()
+        }
+
+        @JavascriptInterface
+        fun totpAdd(key: String, raw: String, label: String): String {
+            if (!ok(key)) return JSONObject().put("ok", false).put("error", "Unauthorized").toString()
+            val err = totpStore.add(raw, label.ifBlank { null })
+            return if (err == null) JSONObject().put("ok", true).toString()
+            else JSONObject().put("ok", false).put("error", err).toString()
+        }
+
+        @JavascriptInterface
+        fun totpRemove(key: String, id: String): String {
+            if (!ok(key)) return JSONObject().put("ok", false).toString()
+            return JSONObject().put("ok", totpStore.remove(id)).toString()
+        }
+
+        @JavascriptInterface
+        fun totpScan(key: String) {
+            if (!ok(key)) return
+            runOnUiThread {
+                startActivityForResult(Intent(this@MainActivity, TotpScanActivity::class.java), REQ_TOTP_SCAN)
+            }
+        }
+    }
+
+    @Deprecated("startActivityForResult")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQ_TOTP_SCAN || resultCode != RESULT_OK) return
+        val uri = data?.getStringExtra(TotpScanActivity.EXTRA_URI) ?: return
+        val js = "window.onTotpScan && window.onTotpScan(${JSONObject.quote(uri)})"
+        web.evaluateJavascript(js, null)
     }
 
     companion object {
         private const val ASSET_HOST = "appassets.androidplatform.net"
+        private const val REQ_TOTP_SCAN = 72
         private val NO_STORE = mapOf("Cache-Control" to "no-store")
         private const val PANEL_HEADER = "X-PhoneBox-Panel"
         private val READ_ONLY_IMAGES = setOf("/agent/api/art", "/agent/api/procs/icon", "/agent/api/controls/radio-logo")

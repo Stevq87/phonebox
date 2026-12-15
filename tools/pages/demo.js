@@ -20,7 +20,7 @@
     ['screenoff', 'Screen Off', '🌙', '#8b5cf6'], ['lock', 'Lock', '🔒', '#ef4444'], ['settings', 'Settings', '⚙️', '#94a3b8'],
   ].map(([id, label, icon, color]) => ({ id, label, icon, color, cmd: id === 'mute' ? 'builtin:mute' : 'demo', args: null, toggle: false }));
   const PAGES = ['home', 'dashboard', 'ai', 'work', 'system', 'procs', 'deck', 'music', 'status', 'ambient', 'world', 'daily', 'markets', 'feeds', 'focus', 'calm', 'clock', 'automation', 'planner', 'nightstand', 'weekend', 'focuswork',
-    'codexbar', 'devops', 'audio-deck', 'stream-deck', 'meeting-deck', 'development-deck', 'music-deck', 'system-deck'];
+    'codexbar', 'devops', 'audio-deck', 'stream-deck', 'meeting-deck', 'development-deck', 'music-deck', 'system-deck', 'cursor-agents', 'comms'];
 
   let catalog = null;
   async function loadCatalog() {
@@ -63,6 +63,8 @@
       lan: { enabled: true, port: 8766, token: 'demo', webhookToken: 'demo-webhook-key' },
       updates: { auto: true, repo: 'ersinkoc/phonebox' },
       claude: { phoneApprovals: true, timeoutSec: 90, onlyWhenAway: false },
+      cursor: { apiKey: null },
+      slack: { token: null },
       pages: PAGES.filter((id) => byId[id]).map((id) => {
         const t = byId[id], seen = {};
         return { appearance: null, id, title: t.title, icon: t.icon, enabled: true, idleSec: null, widgets: t.widgets.map((w) => {
@@ -290,6 +292,18 @@
           pr('acme/infra', 77, 'Move staging to a new region', null, null, false, 'hubot')],
         myPrs: [pr('acme/api', 409, 'Cache user sessions in Redis', 'SUCCESS', 'APPROVED'), pr('acme/web', 1281, 'Faster image uploads', 'PENDING'),
           pr('acme/cli', 53, 'New "deploy" command', 'FAILURE', 'CHANGES_REQUESTED'), pr('acme/docs', 210, 'Getting started rewrite', null, null, true)] },
+      cursor: { agents: [{ id: 'agt_1', title: 'Fix login redirect', status: 'running', repo: 'acme/web', branch: 'fix-login',
+          prUrl: null, createdAt: n - 3600e3, updatedAt: n - 90e3 }], ideRunning: true, error: null, lastUpdate: n - 4e3, runningCount: 1 },
+      slack: { configured: true, team: 'acme', unreadCount: 3, error: null, updatedAt: n - 20e3,
+        mentions: [
+          { id: '1.1', channel: 'eng', user: 'sam', text: '@you can you look at the deploy?', permalink: 'https://example.invalid/p1', ts: n - 120e3 },
+          { id: '1.2', channel: 'design', user: 'alex', text: 'Need a second pair of eyes on the nav', permalink: 'https://example.invalid/p2', ts: n - 540e3 },
+          { id: '1.3', channel: 'random', user: 'lee', text: 'Coffee run in 10?', permalink: 'https://example.invalid/p3', ts: n - 3600e3 },
+        ],
+        todos: [
+          { id: 'Rm1', text: 'Send the weekly notes', dueAt: n + 3600e3, complete: false },
+          { id: 'Rm2', text: 'Book the offsite', dueAt: n - 7200e3, complete: false },
+        ] },
     };
   }
 
@@ -533,6 +547,7 @@
       return json({ ok: true });
     }
     if (path === '/api/work') return json(work());
+    if (/^\/api\/slack\/reminders\/[^/]+\/complete$/.test(path) && method === 'POST') return json({ ok: true });
     if (path === '/api/procs') return json(procs());
     if (path === '/api/procs/detail') return json(procDetail(q.get('name')));
     if (path.startsWith('/api/widget/')) return json({ output: String(3 + Math.floor(Math.random() * 3)), at: now() - 8000, ok: true, running: false, durationMs: 412 });

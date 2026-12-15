@@ -80,7 +80,7 @@ public sealed class IconEncodingTests
         private readonly string _dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "phonebox-icons-" + Guid.NewGuid().ToString("N"));
         public string Path => System.IO.Path.Combine(_dir, "config.json");
         public ConfigStore Store { get; }
-        public Fixture(AgentConfig config) { Directory.CreateDirectory(_dir); File.WriteAllText(Path, JsonSerializer.Serialize(config)); Store = new(Path); }
+        public Fixture(AgentConfig config) { Directory.CreateDirectory(_dir); File.WriteAllText(Path, JsonSerializer.Serialize(config)); Store = new(Path, new MemorySecretStore()); }
         public void Dispose() { if (!System.IO.Path.GetFullPath(_dir).StartsWith(System.IO.Path.GetFullPath(System.IO.Path.GetTempPath()), StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException(); Directory.Delete(_dir, true); }
     }
 }

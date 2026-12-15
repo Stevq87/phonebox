@@ -18,6 +18,13 @@ MIT License, Copyright (c) 2013-2025 Raffael Herrmann; Copyright (c) 2024-2025 S
 
 --------------------------------------------------------------------------------
 
+Tmds.DBus.Protocol 0.95.2
+https://github.com/tmds/Tmds.DBus
+MIT License, Copyright (c) 2016 Tom Deseyn
+(the same MIT terms as below)
+
+--------------------------------------------------------------------------------
+
 NAudio 3.3.0 (Windows build)
 https://github.com/naudio/NAudio
 MIT License

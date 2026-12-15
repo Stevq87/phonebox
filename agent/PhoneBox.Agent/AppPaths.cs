@@ -67,6 +67,12 @@ public static class AppPaths
     {
         RestrictToOwner(configPath);
         RestrictToOwner(configPath + ".bak");
+        var dir = Path.GetDirectoryName(configPath);
+        if (dir is { Length: > 0 })
+        {
+            RestrictToOwner(Path.Combine(dir, "lan-hold.enc"));
+            RestrictToOwner(configPath + ".lan-hold.enc");
+        }
     }
 
     /// <summary>
