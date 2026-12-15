@@ -474,6 +474,8 @@ public sealed partial class ConfigStore
                         WriteUnlocked(_config);
                     _stamp = File.Exists(path) ? File.GetLastWriteTimeUtc(path) : stamp;
                 }
+                else if (_hold.HasValues && _secrets.Available && MigrateLanUnlocked(_config))
+                    WriteUnlocked(_config);
                 HydrateUnlocked(_config);
             }
             catch (Exception ex)
@@ -553,6 +555,29 @@ public sealed partial class ConfigStore
         return _secrets.Set(name, value);
     }
 
+    /// <summary>
+    /// Wait until the OS keyring answers, or <paramref name="budget"/> elapses.
+    /// systemd user services can start before GNOME Keyring has claimed the session bus.
+    /// </summary>
+    public bool WaitForSecretStore(TimeSpan budget, TimeSpan? step = null, Action<TimeSpan>? sleep = null)
+    {
+        bool Ready() => _secrets is IReprobeSecretStore r ? r.ProbeNow() : _secrets.Available;
+        if (Ready()) return true;
+        var delay = step ?? TimeSpan.FromMilliseconds(250);
+        var sleepFn = sleep ?? (t => Thread.Sleep(t));
+        var remaining = budget;
+        while (remaining > TimeSpan.Zero)
+        {
+            DbusSecretServiceStore.Warn("OS keyring not ready yet: " + _secrets.UnavailableMessage + ". Retrying.");
+            sleepFn(delay);
+            if (Ready()) return true;
+            remaining -= delay;
+            if (delay < TimeSpan.FromSeconds(4)) delay += delay;
+        }
+        DbusSecretServiceStore.Warn("OS keyring still unavailable after " + budget.TotalSeconds.ToString("0") + "s: " + _secrets.UnavailableMessage);
+        return false;
+    }
+
     /// <summary>LAN tokens always stay (pairing). OS keyring if possible; otherwise an encrypted hold file and Wi-Fi is turned off.</summary>
     private void PersistLan(AgentConfig cfg)
     {
@@ -567,10 +592,11 @@ public sealed partial class ConfigStore
                 _hold.Clear();
                 return;
             }
+            DbusSecretServiceStore.Warn("Could not store the LAN token in the OS keyring: " + (tErr ?? hErr));
         }
         _hold.Save(token, webhook, cfg.Lan.Enabled);
         cfg.Lan.Enabled = false;
-        Console.Error.WriteLine("Wi-Fi was turned off: no OS keyring. The pairing token is kept encrypted next to config.json. It will move to the keyring when Secret Service is available; the phone will not need to pair again.");
+        Console.Error.WriteLine("Wi-Fi was turned off: " + (_secrets.Available ? "the OS keyring rejected the LAN token" : "no OS keyring") + ". The pairing token is kept encrypted next to config.json. It will move to the keyring when Secret Service is available; the phone will not need to pair again. " + _secrets.UnavailableMessage);
     }
 
     /// <summary>Move leftover plaintext Cursor/Slack values into the OS store and drop any TOTP secrets. Returns whether the file must be rewritten.</summary>
@@ -594,11 +620,16 @@ public sealed partial class ConfigStore
     {
         if (_secrets.Available && _hold.HasValues)
         {
-            if (_hold.Token is { Length: > 0 }) _secrets.Set(SecretNames.LanToken, _hold.Token);
-            if (_hold.WebhookToken is { Length: > 0 }) _secrets.Set(SecretNames.LanWebhookToken, _hold.WebhookToken);
-            if (_hold.WasEnabled) c.Lan.Enabled = true;
-            _hold.Clear();
-            return true;
+            var tErr = _hold.Token is { Length: > 0 } ? _secrets.Set(SecretNames.LanToken, _hold.Token) : null;
+            var hErr = _hold.WebhookToken is { Length: > 0 } ? _secrets.Set(SecretNames.LanWebhookToken, _hold.WebhookToken) : null;
+            if (tErr == null && hErr == null)
+            {
+                if (_hold.WasEnabled) c.Lan.Enabled = true;
+                _hold.Clear();
+                return true;
+            }
+            DbusSecretServiceStore.Warn("Could not move the LAN token from lan-hold.enc into the OS keyring: " + (tErr ?? hErr));
+            return false;
         }
 
         var tokenPlain = SecretVault.IsPlainSecret(c.Lan.Token);
@@ -612,10 +643,11 @@ public sealed partial class ConfigStore
             var tErr = tokenPlain && token is { Length: > 0 } ? _secrets.Set(SecretNames.LanToken, token) : null;
             var hErr = hookPlain && hook is { Length: > 0 } ? _secrets.Set(SecretNames.LanWebhookToken, hook) : null;
             if (tErr == null && hErr == null) return true;
+            DbusSecretServiceStore.Warn("Could not store the LAN token in the OS keyring: " + (tErr ?? hErr));
         }
         _hold.Save(token, hook, c.Lan.Enabled);
         c.Lan.Enabled = false;
-        Console.Error.WriteLine("Wi-Fi was turned off: no OS keyring. The pairing token is kept encrypted next to config.json (lan-hold.enc). It will move to the keyring when Secret Service is available; the phone will not need to pair again.");
+        Console.Error.WriteLine("Wi-Fi was turned off: " + (_secrets.Available ? "the OS keyring rejected the LAN token" : "no OS keyring") + ". The pairing token is kept encrypted next to config.json (lan-hold.enc). It will move to the keyring when Secret Service is available; the phone will not need to pair again. " + _secrets.UnavailableMessage);
         return true;
     }
 

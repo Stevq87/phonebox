@@ -120,8 +120,13 @@ internal sealed class DpapiSecretStore(string dir) : ISecretStore
     }
 }
 
+internal interface IReprobeSecretStore
+{
+    bool ProbeNow();
+}
+
 /// <summary>Linux: D-Bus Secret Service first (GNOME Keyring without secret-tool), then the secret-tool CLI.</summary>
-internal sealed class LinuxSecretStore : ISecretStore
+internal sealed class LinuxSecretStore : ISecretStore, IReprobeSecretStore
 {
     private readonly DbusSecretServiceStore _dbus = new();
     private readonly LibsecretCliStore _cli = new();
@@ -129,8 +134,11 @@ internal sealed class LinuxSecretStore : ISecretStore
     private ISecretStore Inner => _dbus.Available ? _dbus : _cli;
 
     public bool Available => _dbus.Available || _cli.Available;
+    public bool ProbeNow() => _dbus.ProbeNow() || _cli.Available;
     public string UnavailableMessage =>
-        "No Secret Service keyring (GNOME Keyring or KWallet on the session bus). PhoneBox talks to org.freedesktop.secrets over D-Bus; secret-tool is optional. It will not store API keys in config.json.";
+        Available ? ""
+        : !string.IsNullOrEmpty(_dbus.UnavailableMessage) ? _dbus.UnavailableMessage
+        : _cli.UnavailableMessage;
     public string? Get(string name) => Inner.Get(name);
     public string? Set(string name, string? value) => Inner.Set(name, value);
 }

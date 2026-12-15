@@ -31,6 +31,17 @@ public class SecretVaultTests
     }
 
     [Fact]
+    public void SessionBusAddressPrefersTheEnvVarThenTheRuntimeDirSocket()
+    {
+        Assert.Equal("unix:path=/run/user/1000/bus",
+            DbusSecretServiceStore.ResolveSessionBusAddress("unix:path=/run/user/1000/bus", "/run/user/1000", _ => false));
+        Assert.Equal("unix:path=/run/user/1000/bus",
+            DbusSecretServiceStore.ResolveSessionBusAddress("  unix:path=/run/user/1000/bus  ", "/run/user/1000", _ => true));
+        Assert.Equal("unix:path=/run/user/42/bus",
+            DbusSecretServiceStore.ResolveSessionBusAddress(null, "/run/user/42", p => p == "/run/user/42/bus"));
+    }
+
+    [Fact]
     public void UnavailableStoreRefusesAValueAndAllowsAClear()
     {
         var store = new UnavailableSecretStore("No keyring");

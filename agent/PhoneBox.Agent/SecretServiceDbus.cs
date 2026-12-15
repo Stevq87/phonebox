@@ -11,24 +11,46 @@ internal sealed class DbusSecretServiceStore : ISecretStore
 {
     private const string Destination = "org.freedesktop.secrets";
     private const string ServicePath = "/org/freedesktop/secrets";
-    private const string DefaultCollection = "/org/freedesktop/secrets/aliases/default";
+    private const string AliasCollection = "/org/freedesktop/secrets/aliases/default";
     private const string ServiceIface = "org.freedesktop.Secret.Service";
     private const string CollectionIface = "org.freedesktop.Secret.Collection";
     private const string ItemIface = "org.freedesktop.Secret.Item";
     private const string Application = "phonebox";
+    private const string PromptNone = "/";
 
     private static readonly object Gate = new();
-    private static bool _probed, _available;
+    private static bool _available;
+    private static DateTime _nextProbe;
     private static string _unavailable = "No Secret Service on the session bus (GNOME Keyring or KWallet).";
 
-    public bool Available { get { Ensure(); return _available; } }
-    public string UnavailableMessage { get { Ensure(); return _unavailable; } }
+    /// <summary>Tests replace this to capture warnings without secret values.</summary>
+    internal static Action<string> Warn = static msg => Console.Error.WriteLine("warning: " + msg);
+
+    public bool Available { get { Probe(allowCache: true); return _available; } }
+    public string UnavailableMessage { get { Probe(allowCache: true); return _unavailable; } }
+
+    /// <summary>Re-check now. Used while waiting for the login keyring at startup.</summary>
+    internal bool ProbeNow() { Probe(allowCache: false); return _available; }
+
+    internal static void ResetProbeForTests()
+    {
+        lock (Gate)
+        {
+            _available = false;
+            _nextProbe = DateTime.MinValue;
+            _unavailable = "No Secret Service on the session bus (GNOME Keyring or KWallet).";
+        }
+    }
 
     public string? Get(string name)
     {
         if (!Available) return null;
-        try { return WithSession((conn, session) => Lookup(conn, session, name)); }
-        catch { return null; }
+        try { return WithSession((conn, session, _) => Lookup(conn, session, name)); }
+        catch (Exception ex)
+        {
+            Warn("Secret Service Get failed: " + Describe(ex));
+            return null;
+        }
     }
 
     public string? Set(string name, string? value)
@@ -36,50 +58,86 @@ internal sealed class DbusSecretServiceStore : ISecretStore
         if (!Available) return UnavailableMessage;
         try
         {
-            WithSession((conn, session) =>
+            WithSession((conn, session, collection) =>
             {
                 if (string.IsNullOrEmpty(value)) Delete(conn, name);
-                else Put(conn, session, name, value);
+                else Put(conn, session, collection, name, value);
                 return 0;
             });
             return null;
         }
-        catch (Exception ex) { return UnavailableMessage + " (" + ex.Message + ")"; }
+        catch (Exception ex)
+        {
+            var reason = Describe(ex);
+            Warn("Secret Service Set failed: " + reason);
+            return UnavailableMessage + " (" + reason + ")";
+        }
     }
 
-    private void Ensure()
+    private void Probe(bool allowCache)
     {
         lock (Gate)
         {
-            if (_probed) return;
-            _probed = true;
+            if (_available) return;
+            if (allowCache && _nextProbe > DateTime.UtcNow) return;
             try
             {
-                if (string.IsNullOrEmpty(DBusAddress.Session))
+                var address = ResolveSessionBusAddress();
+                if (string.IsNullOrEmpty(address))
                 {
-                    _unavailable = "No D-Bus session bus. PhoneBox will not store API keys in config.json.";
+                    _unavailable = "No D-Bus session bus (DBUS_SESSION_BUS_ADDRESS / XDG_RUNTIME_DIR/bus). PhoneBox will not store API keys in config.json.";
+                    _nextProbe = DateTime.UtcNow.AddSeconds(2);
+                    Warn(_unavailable);
                     return;
                 }
-                WithSession((_, _) => 0);
+                WithSession((_, _, _) => 0);
                 _available = true;
                 _unavailable = "";
             }
             catch (Exception ex)
             {
                 _available = false;
-                _unavailable = "Secret Service is not available on the session bus (start GNOME Keyring or KWallet). PhoneBox will not store API keys in config.json. (" + ex.Message + ")";
+                _unavailable = "Secret Service is not ready on the session bus (GNOME Keyring or KWallet). " + Describe(ex);
+                _nextProbe = DateTime.UtcNow.AddSeconds(2);
+                Warn(_unavailable);
             }
         }
     }
 
-    private static T WithSession<T>(Func<DBusConnection, string, T> work)
+    /// <summary>
+    /// Tmds.DBus.Protocol.DBusAddress.Session skips XDG_RUNTIME_DIR/bus and falls back to X11,
+    /// which a systemd user service usually does not have. Prefer the env var, then the runtime socket.
+    /// </summary>
+    internal static string? ResolveSessionBusAddress(
+        string? dbusSessionBusAddress = null,
+        string? xdgRuntimeDir = null,
+        Func<string, bool>? fileExists = null)
     {
-        var address = DBusAddress.Session ?? throw new InvalidOperationException("no session bus");
+        var fromEnv = dbusSessionBusAddress ?? Environment.GetEnvironmentVariable("DBUS_SESSION_BUS_ADDRESS");
+        if (!string.IsNullOrWhiteSpace(fromEnv)) return fromEnv.Trim();
+
+        var runtime = xdgRuntimeDir ?? Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR");
+        if (!string.IsNullOrWhiteSpace(runtime))
+        {
+            var socket = Path.Combine(runtime, "bus");
+            if ((fileExists ?? File.Exists)(socket)) return "unix:path=" + socket;
+        }
+
+        return DBusAddress.Session;
+    }
+
+    private static T WithSession<T>(Func<DBusConnection, string, string, T> work)
+    {
+        var address = ResolveSessionBusAddress() ?? throw new InvalidOperationException("no session bus");
         using var conn = new DBusConnection(address);
-        if (!conn.ConnectAsync().AsTask().Wait(TimeSpan.FromSeconds(3)))
+        if (!conn.ConnectAsync().AsTask().Wait(TimeSpan.FromSeconds(5)))
             throw new TimeoutException("D-Bus session connect timed out");
         var session = OpenSession(conn);
-        try { return work(conn, session); }
+        try
+        {
+            var collection = ReadDefaultCollection(conn);
+            return work(conn, session, collection);
+        }
         finally
         {
             try { Call(conn, session, "org.freedesktop.Secret.Session", "Close", "", (_, _) => 0); } catch { }
@@ -88,16 +146,43 @@ internal sealed class DbusSecretServiceStore : ISecretStore
 
     private static string OpenSession(DBusConnection conn)
     {
+        try { return OpenSessionCore(conn, "plain", writePlain: true); }
+        catch (Exception ex) when (IsNotSupported(ex))
+        {
+            throw new InvalidOperationException(
+                "Secret Service rejected the 'plain' session algorithm. Encrypted DH sessions are not used on the local unix socket. " + Describe(ex), ex);
+        }
+    }
+
+    private static string OpenSessionCore(DBusConnection conn, string algorithm, bool writePlain)
+    {
         using var w = conn.GetMessageWriter();
         w.WriteMethodCallHeader(Destination, ServicePath, ServiceIface, "OpenSession", "sv", default);
-        w.WriteString("plain");
-        w.WriteVariantString("");
+        w.WriteString(algorithm);
+        if (writePlain) w.WriteVariantString("");
         return Call(conn, w.CreateMessage(), (m, _) =>
         {
             var r = m.GetBodyReader();
             r.ReadVariantValue();
             return r.ReadObjectPathAsString();
         });
+    }
+
+    private static string ReadDefaultCollection(DBusConnection conn)
+    {
+        try
+        {
+            using var w = conn.GetMessageWriter();
+            w.WriteMethodCallHeader(Destination, ServicePath, ServiceIface, "ReadAlias", "s", default);
+            w.WriteString("default");
+            var path = Call(conn, w.CreateMessage(), (m, _) => m.GetBodyReader().ReadObjectPathAsString());
+            if (!string.IsNullOrEmpty(path) && path != PromptNone) return path;
+        }
+        catch (Exception ex)
+        {
+            Warn("ReadAlias('default') failed, using " + AliasCollection + ": " + Describe(ex));
+        }
+        return AliasCollection;
     }
 
     private static string? Lookup(DBusConnection conn, string session, string name)
@@ -129,15 +214,21 @@ internal sealed class DbusSecretServiceStore : ISecretStore
     private static void Delete(DBusConnection conn, string name)
     {
         foreach (var item in Find(conn, name, unlock: true))
-            Call(conn, item, ItemIface, "Delete", "", (_, _) => 0);
+            Call(conn, item, ItemIface, "Delete", "", (m, _) =>
+            {
+                var prompt = m.GetBodyReader().ReadObjectPathAsString();
+                RejectPrompt(prompt, "Delete");
+                return 0;
+            });
     }
 
-    private static void Put(DBusConnection conn, string session, string name, string value)
+    private static void Put(DBusConnection conn, string session, string collection, string name, string value)
     {
+        UnlockPath(conn, collection);
         var w = conn.GetMessageWriter();
         try
         {
-            w.WriteMethodCallHeader(Destination, DefaultCollection, CollectionIface, "CreateItem", "a{sv}(oayays)b", default);
+            w.WriteMethodCallHeader(Destination, collection, CollectionIface, "CreateItem", "a{sv}(oayays)b", default);
 
             var props = w.WriteDictionaryStart();
             w.WriteDictionaryEntryStart();
@@ -145,7 +236,8 @@ internal sealed class DbusSecretServiceStore : ISecretStore
             w.WriteVariantString("PhoneBox " + name);
             w.WriteDictionaryEntryStart();
             w.WriteString("org.freedesktop.Secret.Item.Attributes");
-            w.WriteVariantSignature("a{ss}");
+            // Variant discriminator for a{ss}, then the dict. WriteVariantSignature would wrap a signature (`g`), which gnome-keyring rejects.
+            w.WriteSignature("a{ss}");
             WriteAttrs(ref w, name);
             w.WriteDictionaryEnd(props);
 
@@ -159,8 +251,10 @@ internal sealed class DbusSecretServiceStore : ISecretStore
             Call(conn, w.CreateMessage(), (m, _) =>
             {
                 var r = m.GetBodyReader();
-                r.ReadObjectPathAsString();
-                r.ReadObjectPathAsString();
+                var item = r.ReadObjectPathAsString();
+                var prompt = r.ReadObjectPathAsString();
+                if (string.IsNullOrEmpty(item) || item == PromptNone)
+                    RejectPrompt(prompt, "CreateItem");
                 return 0;
             });
         }
@@ -186,19 +280,32 @@ internal sealed class DbusSecretServiceStore : ISecretStore
         finally { w.Dispose(); }
         if (unlock && locked.Count > 0)
         {
-            using var u = conn.GetMessageWriter();
-            u.WriteMethodCallHeader(Destination, ServicePath, ServiceIface, "Unlock", "ao", default);
-            u.WriteArray(locked.Select(p => new ObjectPath(p)).ToArray());
-            var newly = Call(conn, u.CreateMessage(), (m, _) =>
-            {
-                var r = m.GetBodyReader();
-                var paths = r.ReadArrayOfObjectPath().Select(p => p.ToString()).ToList();
-                r.ReadObjectPathAsString();
-                return paths;
-            });
-            unlocked.AddRange(newly);
+            foreach (var path in locked)
+                UnlockPath(conn, path);
+            unlocked.AddRange(locked);
         }
         return unlocked;
+    }
+
+    private static void UnlockPath(DBusConnection conn, string path)
+    {
+        using var u = conn.GetMessageWriter();
+        u.WriteMethodCallHeader(Destination, ServicePath, ServiceIface, "Unlock", "ao", default);
+        u.WriteArray(new[] { new ObjectPath(path) });
+        Call(conn, u.CreateMessage(), (m, _) =>
+        {
+            var r = m.GetBodyReader();
+            r.ReadArrayOfObjectPath();
+            var prompt = r.ReadObjectPathAsString();
+            RejectPrompt(prompt, "Unlock");
+            return 0;
+        });
+    }
+
+    private static void RejectPrompt(string? prompt, string op)
+    {
+        if (!string.IsNullOrEmpty(prompt) && prompt != PromptNone)
+            throw new InvalidOperationException(op + " needs a Secret Service prompt (login keyring locked). Will retry.");
     }
 
     private static void WriteAttrs(ref MessageWriter w, string name)
@@ -223,7 +330,19 @@ internal sealed class DbusSecretServiceStore : ISecretStore
     private static T Call<T>(DBusConnection conn, MessageBuffer message, MessageValueReader<T> reader)
     {
         var task = conn.CallMethodAsync(message, reader, null);
-        if (!task.Wait(TimeSpan.FromSeconds(5))) throw new TimeoutException("Secret Service timed out");
+        if (!task.Wait(TimeSpan.FromSeconds(8))) throw new TimeoutException("Secret Service timed out");
         return task.Result;
+    }
+
+    private static bool IsNotSupported(Exception ex) =>
+        ex.Message.Contains("NotSupported", StringComparison.OrdinalIgnoreCase)
+        || ex.ToString().Contains("NotSupported", StringComparison.OrdinalIgnoreCase);
+
+    private static string Describe(Exception ex)
+    {
+        var msg = ex.InnerException?.Message ?? ex.Message;
+        msg = msg.ReplaceLineEndings(" ").Trim();
+        if (msg.Length > 240) msg = msg[..240];
+        return msg;
     }
 }

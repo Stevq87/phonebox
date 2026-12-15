@@ -135,6 +135,72 @@ public class LanVaultTests
     }
 
     [Fact]
+    public void WaitForSecretStoreKeepsThePairingTokenAndEnablesLanOnceTheKeyringAnswers()
+    {
+        var (path, dir) = TempConfig("""
+        { "lan": { "enabled": true, "port": 8766, "token": "pair-token-keep-me-aaaa", "webhookToken": "hook-token-keep-me-bbbb" } }
+        """);
+        try
+        {
+            var vault = new DelayedSecretStore { FailuresLeft = 3 };
+            var store = new ConfigStore(path, vault);
+            Assert.True(store.WaitForSecretStore(TimeSpan.FromSeconds(5), TimeSpan.FromMilliseconds(1), _ => { }));
+            var c = store.Get();
+            Assert.Equal("pair-token-keep-me-aaaa", c.Lan.Token);
+            Assert.True(c.Lan.Enabled);
+            Assert.Null(c.Lan.VaultNotice);
+            Assert.False(File.Exists(Path.Combine(dir, "lan-hold.enc")));
+            Assert.Contains("\"token\": \"keyring\"", File.ReadAllText(path));
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public void KeyringAppearingLaterInTheSameProcessPromotesTheHoldFile()
+    {
+        var (path, dir) = TempConfig("""
+        { "lan": { "enabled": true, "port": 8766, "token": "pair-token-keep-me-aaaa", "webhookToken": "hook-token-keep-me-bbbb" } }
+        """);
+        try
+        {
+            var vault = new DelayedSecretStore { FailuresLeft = 5 };
+            var store = new ConfigStore(path, vault);
+            var first = store.Get();
+            Assert.False(first.Lan.Enabled);
+            Assert.Equal("pair-token-keep-me-aaaa", first.Lan.Token);
+            Assert.True(File.Exists(Path.Combine(dir, "lan-hold.enc")));
+
+            vault.FailuresLeft = 0;
+            var second = store.Get();
+            Assert.True(second.Lan.Enabled);
+            Assert.Equal("pair-token-keep-me-aaaa", second.Lan.Token);
+            Assert.Equal("hook-token-keep-me-bbbb", second.Lan.WebhookToken);
+            Assert.False(File.Exists(Path.Combine(dir, "lan-hold.enc")));
+            Assert.Contains("\"token\": \"keyring\"", File.ReadAllText(path));
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public void KeyringThatRejectsSetStillKeepsTheTokenInTheHoldFile()
+    {
+        var (path, dir) = TempConfig("""
+        { "lan": { "enabled": true, "port": 8766, "token": "pair-token-keep-me-aaaa", "webhookToken": "hook-token-keep-me-bbbb" } }
+        """);
+        try
+        {
+            var store = new ConfigStore(path, new BrokenSetSecretStore("CreateItem invalid args"));
+            var c = store.Get();
+            Assert.Equal("pair-token-keep-me-aaaa", c.Lan.Token);
+            Assert.False(c.Lan.Enabled);
+            Assert.DoesNotContain("pair-token-keep-me-aaaa", File.ReadAllText(path));
+            Assert.Contains("\"token\": \"hold\"", File.ReadAllText(path));
+            Assert.True(File.Exists(Path.Combine(dir, "lan-hold.enc")));
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
     public void HoldFileRoundTripsTheSameTokens()
     {
         var dir = Directory.CreateTempSubdirectory("phonebox-hold-").FullName;
@@ -153,4 +219,28 @@ public class LanVaultTests
         }
         finally { Directory.Delete(dir, true); }
     }
+}
+
+/// <summary>Becomes available after <see cref="FailuresLeft"/> probes. Used to model GNOME Keyring starting after the agent.</summary>
+internal sealed class DelayedSecretStore : ISecretStore, IReprobeSecretStore
+{
+    private readonly MemorySecretStore _inner = new();
+    public int FailuresLeft;
+    public bool ProbeNow()
+    {
+        if (FailuresLeft > 0) { FailuresLeft--; return false; }
+        return true;
+    }
+    public bool Available => FailuresLeft <= 0;
+    public string UnavailableMessage => Available ? "" : "not yet";
+    public string? Get(string name) => _inner.Get(name);
+    public string? Set(string name, string? value) => _inner.Set(name, value);
+}
+
+internal sealed class BrokenSetSecretStore(string error) : ISecretStore
+{
+    public bool Available => true;
+    public string UnavailableMessage => error;
+    public string? Get(string name) => null;
+    public string? Set(string name, string? value) => string.IsNullOrEmpty(value) ? null : error;
 }

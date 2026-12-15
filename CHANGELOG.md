@@ -24,7 +24,9 @@
   refused rather than written in plaintext. LAN tokens are never deleted: Wi-Fi is turned off and the values sit in
   `lan-hold.enc` (AES-GCM) until a keyring appears, then they are promoted and pairing is kept. Existing plaintext
   LAN tokens migrate on load (the phone does not re-pair). Settings still masks as `****last4`; **New key** still
-  regenerates the pairing token.
+  regenerates the pairing token. On Linux the D-Bus client uses `ReadAlias("default")`, encodes item attributes as
+  `a{ss}` (not a signature variant), logs the real Secret Service error, and retries at startup until GNOME Keyring
+  is on the session bus so a systemd user service does not turn Wi-Fi off by mistake.
 
 Fixes from an evidence-led audit. Each one was reproduced on the unchanged code before the fix (#88, #89, #90, #91).
 
